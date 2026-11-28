@@ -298,6 +298,19 @@ const CLAUDE_PATCHES = [
     files: ["docs/air-extensions.md", "src/session-rewind.ts", "src/v1/acp-agent.ts"],
     tests: ["src/tests/v1/session-rewind.test.ts"],
   },
+  {
+    name: "notice-meta",
+    identityCommit: "d1b4188563e6f516e83fad14076d25721eea732d",
+    commit: "d1b4188563e6f516e83fad14076d25721eea732d",
+    upstreamPr: null,
+    files: ["src/mcp-servers.ts", "src/session-notices.ts", "src/v1/acp-agent.ts"],
+    tests: [
+      "src/tests/mcp-servers.test.ts",
+      "src/tests/session-notices.test.ts",
+      "src/tests/v1/acp-agent.test.ts",
+      "src/tests/v1/create-session-options.test.ts",
+    ],
+  },
 ];
 
 afterEach(() => {

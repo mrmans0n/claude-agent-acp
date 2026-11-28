@@ -217,6 +217,17 @@ upstream serves to AIR only. It opts in with
 capability under the rules of the AIR form, and the request, response and refusal reasons
 are unchanged. Upstream has no equivalent.
 
+The notice-meta patch puts a notice's `_meta` on the `notice` update too. Upstream sends
+it only on the transcript line that a client without `session.notices` gets, so a client
+that presents notices could not tell which MCP server failed to start
+(`_meta.claudeCode { kind: "mcpServerStatus", server | servers, status }`) or what an
+informational notice was (`kind: "informational"`, `level`) without parsing its text. Alas
+uses it to mark its built-in MCP server as refused by a managed `disableSideloadFlags`.
+Each server that policy keeps out is unserved with `reason: "sideload_flags_disabled"`,
+Claude Code's startup failure reason, and the metadata carries it, so a client can tell
+a refusal that no transport gets past from a server that failed to start. No opt-in:
+`_meta` is open to every client, and the text is unchanged.
+
 For each target release, `scripts/audit-downstream-patches.mjs` classifies every
 patch:
 
