@@ -140,6 +140,7 @@ describe("refusedMcpServers", () => {
         name,
         status: "failed",
         error: expect.stringContaining("disableSideloadFlags"),
+        reason: "sideload_flags_disabled",
       })),
     });
   });

@@ -75,9 +75,16 @@ export type McpOverAcpConfig = (server: McpServerAcp) => Promise<McpHttpServerCo
 
 /**
  * A client MCP server that Claude Code is not given, so it lists no entry for
- * it. This is the entry it would list: `failed`, with the error.
+ * it. This is the entry it would list: `failed`, with the error. `reason` is
+ * Claude Code's startup failure reason when it refused the server
+ * (`sideload_flags_disabled`), so a client can tell a policy from a failure.
  */
-export type UnservedMcpServer = { name: string; status: "failed"; error: string };
+export type UnservedMcpServer = {
+  name: string;
+  status: "failed";
+  error: string;
+  reason?: string;
+};
 
 /** A session's ACP MCP servers, as {@link sdkMcpServers} sorts them. */
 export type SdkMcpServers = {
@@ -132,6 +139,10 @@ export async function sdkMcpServers(
   return { configs, unserved };
 }
 
+/** Claude Code's startup failure reason for a start that a managed
+ *  `disableSideloadFlags` refuses. */
+const SIDELOAD_FLAGS_DISABLED = "sideload_flags_disabled";
+
 /**
  * What the user is told of each MCP server that a managed
  * `disableSideloadFlags` keeps out of a session.
@@ -168,6 +179,7 @@ export function refusedMcpServers(names: Iterable<string>): SdkMcpServers {
       name,
       status: "failed",
       error: NOT_FROM_AN_APPROVED_SOURCE,
+      reason: SIDELOAD_FLAGS_DISABLED,
     })),
   };
 }
@@ -192,7 +204,7 @@ export async function startAroundRefusedMcpServers<T>(
   try {
     return await start(false);
   } catch (error) {
-    if (!hasMcpServers || startupFailureReasonOf(error) !== "sideload_flags_disabled") throw error;
+    if (!hasMcpServers || startupFailureReasonOf(error) !== SIDELOAD_FLAGS_DISABLED) throw error;
     return start(true);
   }
 }
