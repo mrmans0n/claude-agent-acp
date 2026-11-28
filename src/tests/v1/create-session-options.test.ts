@@ -2101,6 +2101,7 @@ describe("createSession options merging", () => {
           name,
           status: "failed",
           error: expect.stringContaining("disableSideloadFlags"),
+          reason: "sideload_flags_disabled",
         })),
       );
     });
