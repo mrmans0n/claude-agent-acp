@@ -14731,6 +14731,7 @@ describe("MCP server startup failures", () => {
         severity: "warning",
         title: 'MCP server "client-fs" failed to start',
         description: "Its tools are unavailable in this session. Run /mcp for the error.",
+        _meta: { claudeCode: { kind: "mcpServerStatus", server: "client-fs", status: "failed" } },
       },
     ]);
   });
@@ -14754,7 +14755,41 @@ describe("MCP server startup failures", () => {
         severity: "warning",
         title: 'MCP server "client-acp" failed to start',
         description: "Its tools are unavailable in this session. listen EPERM",
+        _meta: { claudeCode: { kind: "mcpServerStatus", server: "client-acp", status: "failed" } },
       },
+    ]);
+  });
+
+  it("says why Claude Code refused a server it started without", async () => {
+    const { agent, updates } = setup(
+      [],
+      [
+        {
+          name: "client-acp",
+          status: "failed",
+          error: "Not from an approved source.",
+          reason: "sideload_flags_disabled",
+        },
+      ],
+    );
+    await agent.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { session: { notices: {} } },
+    });
+
+    await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "hi" }] });
+
+    expect(updates().filter((u) => u.sessionUpdate === "notice")).toEqual([
+      expect.objectContaining({
+        _meta: {
+          claudeCode: {
+            kind: "mcpServerStatus",
+            server: "client-acp",
+            status: "failed",
+            reason: "sideload_flags_disabled",
+          },
+        },
+      }),
     ]);
   });
 
@@ -14774,6 +14809,9 @@ describe("MCP server startup failures", () => {
         severity: "info",
         title: 'MCP server "client-api" needs authentication',
         description: "Its tools are unavailable until the server is authenticated.",
+        _meta: {
+          claudeCode: { kind: "mcpServerStatus", server: "client-api", status: "needs-auth" },
+        },
       },
     ]);
 
@@ -19915,7 +19953,12 @@ describe("assembled assistant text fallback", () => {
     // and the result's repeat of the block reason must not either.
     expect(messageChunkTexts(updates)).toEqual([]);
     expect(updates.map((u) => u.update).filter((u) => u.sessionUpdate === "notice")).toEqual([
-      { sessionUpdate: "notice", severity: "warning", title: "hook says no" },
+      {
+        sessionUpdate: "notice",
+        severity: "warning",
+        title: "hook says no",
+        _meta: { claudeCode: { kind: "informational", level: "warning" } },
+      },
     ]);
   });
 
@@ -19950,6 +19993,7 @@ describe("assembled assistant text fallback", () => {
         severity: "warning",
         title: "UserPromptSubmit operation blocked by hook:",
         description: "hook says no\n\nOriginal prompt: 1+2",
+        _meta: { claudeCode: { kind: "informational", level: "warning" } },
       },
     ]);
   });
@@ -19984,7 +20028,12 @@ describe("assembled assistant text fallback", () => {
 
     expect(messageChunkTexts(updates)).toEqual(["**3**"]);
     expect(updates.map((u) => u.update).filter((u) => u.sessionUpdate === "notice")).toEqual([
-      { sessionUpdate: "notice", severity: "info", title: "Step 1 of 3" },
+      {
+        sessionUpdate: "notice",
+        severity: "info",
+        title: "Step 1 of 3",
+        _meta: { claudeCode: { kind: "informational", level: "notice" } },
+      },
     ]);
   });
 
@@ -20033,6 +20082,7 @@ describe("assembled assistant text fallback", () => {
         severity: "info",
         title: "Tip: run /help",
         description: "More detail on a second line.",
+        _meta: { claudeCode: { kind: "informational", level: "suggestion" } },
       },
     ]);
   });
