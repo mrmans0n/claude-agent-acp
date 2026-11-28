@@ -23,12 +23,16 @@ export function clientSupportsNotices(capabilities?: ClientCapabilities | null):
   return typeof notices === "object" && notices !== null && !Array.isArray(notices);
 }
 
-export function noticeUpdate(notice: SessionNotice): SessionNotification["update"] {
+export function noticeUpdate(
+  notice: SessionNotice,
+  meta?: Record<string, unknown>,
+): SessionNotification["update"] {
   return {
     sessionUpdate: "notice",
     severity: notice.severity,
     title: notice.title,
     ...(notice.description ? { description: notice.description } : {}),
+    ...(meta ? { _meta: meta } : {}),
   };
 }
 
@@ -39,19 +43,20 @@ export function noticeTranscriptText(notice: SessionNotice): string {
 
 /** The update to send for `notice`: a `notice` when the client can present
  *  one, else an agent message carrying `transcriptText` (by default the
- *  bold-label rendering of the notice) and `transcriptMeta`, so clients
- *  without the capability can still tell the line apart from Claude's reply. */
+ *  bold-label rendering of the notice). Both carry `meta`, which says what the
+ *  notice is about (e.g. `claudeCode.kind: "mcpServerStatus"` and the server),
+ *  so a client can act on it without reading the text. */
 export function noticeOrTranscriptUpdate(
   notice: SessionNotice,
   supportsNotices: boolean,
   transcriptText: string = noticeTranscriptText(notice),
-  transcriptMeta?: Record<string, unknown>,
+  meta?: Record<string, unknown>,
 ): SessionNotification["update"] {
-  if (supportsNotices) return noticeUpdate(notice);
+  if (supportsNotices) return noticeUpdate(notice, meta);
   return {
     sessionUpdate: "agent_message_chunk",
     content: { type: "text", text: transcriptBlock(transcriptText) },
-    ...(transcriptMeta ? { _meta: transcriptMeta } : {}),
+    ...(meta ? { _meta: meta } : {}),
   };
 }
 
