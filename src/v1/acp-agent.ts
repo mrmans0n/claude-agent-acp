@@ -3149,7 +3149,10 @@ export class ClaudeAcpAgent {
     const oauthAvailable =
       !!this.clientCapabilities?.elicitation?.url && supportsMcpOAuth(session.query);
     const unreported = notStarted.filter((server) => !session.reportedMcpServers?.has(server.name));
-    for (const { servers, status, notice } of mcpServerStartupNotices(unreported, oauthAvailable)) {
+    for (const { servers, status, reason, notice } of mcpServerStartupNotices(
+      unreported,
+      oauthAvailable,
+    )) {
       for (const name of servers) (session.reportedMcpServers ??= new Set()).add(name);
       await sendUpdate({
         sessionId,
@@ -3159,6 +3162,8 @@ export class ClaudeAcpAgent {
             kind: "mcpServerStatus",
             ...(servers.length === 1 ? { server: servers[0] } : { servers }),
             status,
+            // Why Claude Code refused them, e.g. `sideload_flags_disabled`.
+            ...(reason ? { reason } : {}),
           },
         }),
       });

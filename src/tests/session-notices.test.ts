@@ -45,7 +45,14 @@ describe("session notices", () => {
       content: { type: "text", text: "\n\n> custom line\n\n" },
       _meta: meta,
     });
-    expect(noticeOrTranscriptUpdate(notice, true, "custom line", meta)).not.toHaveProperty("_meta");
+    // The notice says what it is about too, e.g. which MCP server did not start.
+    expect(noticeOrTranscriptUpdate(notice, true, "custom line", meta)).toEqual({
+      sessionUpdate: "notice",
+      severity: "warning",
+      title: "Fast mode turned off",
+      description: "Why.",
+      _meta: meta,
+    });
   });
 
   it("puts a transcript notice in its own blockquote paragraph", () => {
