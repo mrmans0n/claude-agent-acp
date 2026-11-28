@@ -606,6 +606,15 @@
         "originalCommit": "7813e3624c27dc192c6425b69e0b943e1dfa8c9f",
         "decision": "retain"
       }
+    },
+    {
+      "name": "notice-meta",
+      "identityCommit": "554f3a475cad9b8f2d0db914d6e4de4e0e397cdd",
+      "commit": "554f3a475cad9b8f2d0db914d6e4de4e0e397cdd",
+      "upstreamPr": null,
+      "files": ["src/session-notices.ts"],
+      "tests": ["src/tests/session-notices.test.ts", "src/tests/v1/acp-agent.test.ts"],
+      "disposition": "active"
     }
   ],
   "retiredCommits": [
