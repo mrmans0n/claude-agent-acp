@@ -156,7 +156,7 @@
       "upstreamPr": null,
       "files": ["src/v1/acp-agent.ts"],
       "tests": ["src/tests/v1/acp-agent.test.ts", "src/tests/v2/acp-v2.test.ts"],
-      "disposition": "active",
+      "disposition": "dropped",
       "retiredCommits": [
         "5e5dd2485e577189dee329e860f0f7368bf1de2f",
         "a90195ee378736d7da5540fbbb1f72f9af6688a2",
@@ -166,7 +166,9 @@
         "32c3016624adff737fa05872397e2e1a12075190",
         "6124788dbaf14e430353d746aaa518c2cbd4322b",
         "703809a4cf70cfc7b086989f6677739705f68efd",
-        "a397f7111d8d9c3903479d47812443117f332fa7"
+        "a397f7111d8d9c3903479d47812443117f332fa7",
+        "515c9f4d2471e0685c0f83e1d1607ce067eabc58",
+        "12ea26a4b4da003aa01a9eaf6cf99895bc046ada"
       ],
       "lastResolution": {
         "fromTag": "v0.112.0",
