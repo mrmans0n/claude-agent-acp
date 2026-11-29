@@ -5957,6 +5957,8 @@ export class ClaudeAcpAgent {
                   last_tool_name: message.last_tool_name,
                   usage: message.usage,
                   tool_use_id: message.tool_use_id,
+                  // The SDK does not type `workflow_progress`; see workflow-progress.ts.
+                  workflow_progress: (message as { workflow_progress?: unknown }).workflow_progress,
                 });
                 break;
               case "task_started":

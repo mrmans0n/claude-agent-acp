@@ -5,6 +5,7 @@ import type { AcpSessionNotification, AsyncTaskState } from "./acp-subagents.js"
 import { AIR_ASYNC_TASKS_CAPABILITY, clientSupportsAirCapability } from "./air-extension.js";
 import { AUTONOMOUS_RESULT_ORIGINS, isAbortedResult } from "./result-end.js";
 import { noticeOrTranscriptUpdate } from "./session-notices.js";
+import { type WorkflowSnapshot, workflowSnapshot } from "./workflow-progress.js";
 
 type Publish = (notification: AcpSessionNotification) => Promise<void>;
 /** Moves an update to its owner session, or drops it with `null`. */
@@ -105,6 +106,8 @@ type TaskProgress = TaskIdentity & {
   usage?: unknown;
   outputFilePath?: unknown;
   output_file?: unknown;
+  /** The phases and agents of a workflow, as Claude Code sends them; see workflow-progress.ts. */
+  workflow_progress?: unknown;
 };
 
 /** The display fields of a task progress report, shared by AIR and v2 cards. */
@@ -297,8 +300,10 @@ export class AsyncTaskRuntime {
       return;
     }
 
+    const workflow = workflowSnapshot(message.workflow_progress);
     const progress = {
       ...taskProgressFields(message),
+      ...(workflow ? { workflow } : {}),
       ...(outputChanged && task.outputFilePath ? { outputFilePath: task.outputFilePath } : {}),
       ...(task.toolCallId !== previousToolCallId && task.toolCallId
         ? { toolCallId: task.toolCallId }
@@ -854,6 +859,7 @@ export class AsyncTaskRuntime {
       summary?: string;
       lastToolName?: string;
       usage?: { totalTokens: number; toolUses: number; durationMs: number };
+      workflow?: WorkflowSnapshot;
       outputFilePath?: string;
       toolCallId?: string;
     },
