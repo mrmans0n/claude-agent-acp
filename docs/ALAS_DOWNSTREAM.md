@@ -235,6 +235,13 @@ upstream #1610 puts only on the JSON-RPC error data that a client of the typed l
 gets. Alas uses it to show when a rate-limited account can run again. The AIR form is
 unchanged.
 
+The neutral-reasoning-efforts patch names each model's effort levels to a client that is
+not AIR. It opts in with `clientCapabilities._meta.reasoningEfforts: { "version": 1 }`
+under ACP v1, gets `_meta.reasoningEfforts: { "version": 1 }` back, and each `model`
+option entry carries `_meta.reasoningEfforts { version: 1, values, recommended }`, from the
+same levels as the AIR `reasoningEfforts` key that upstream #1692 sends to AIR clients only.
+An AIR client keeps the AIR form, and clients that do not opt in see no change.
+
 For each target release, `scripts/audit-downstream-patches.mjs` classifies every
 patch:
 

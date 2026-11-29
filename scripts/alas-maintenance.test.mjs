@@ -319,6 +319,20 @@ const CLAUDE_PATCHES = [
     files: ["src/session-failure-extension.ts", "src/v1/acp-agent.ts"],
     tests: ["src/tests/v1/acp-agent.test.ts"],
   },
+  {
+    name: "neutral-reasoning-efforts",
+    identityCommit: "c23517c3c2469860556d99406d1998218ebd8bb3",
+    commit: "c23517c3c2469860556d99406d1998218ebd8bb3",
+    upstreamPr: null,
+    files: [
+      "src/session-config-options.ts",
+      "src/session-effort.ts",
+      "src/session-model.ts",
+      "src/tool-calls/client-capabilities.ts",
+      "src/v1/acp-agent.ts",
+    ],
+    tests: ["src/tests/v1/create-session-options.test.ts"],
+  },
 ];
 
 afterEach(() => {
