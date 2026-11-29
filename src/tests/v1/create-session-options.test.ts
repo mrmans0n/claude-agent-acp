@@ -1987,6 +1987,30 @@ describe("createSession options merging", () => {
           "claude-haiku-4-5": undefined,
         });
       });
+
+      it("names each model's efforts in the client-neutral form to a client that opts in", async () => {
+        const initialized = await agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
+        });
+        expect(initialized._meta?.reasoningEfforts).toEqual({ version: 1 });
+        const neutral = (values: string[], recommended: string) => ({
+          reasoningEfforts: { version: 1, values, recommended },
+        });
+        const neutralExpected = {
+          "claude-sonnet-4-6": neutral(["low", "medium", "high"], "medium"),
+          "claude-haiku-4-5": neutral(["low", "medium"], "medium"),
+        };
+
+        const created = await agent.newSession({ cwd, mcpServers: [] });
+        expect(entryMetas(created)).toEqual(neutralExpected);
+        const set = await agent.setSessionConfigOption({
+          sessionId: created.sessionId,
+          configId: "model",
+          value: "claude-haiku-4-5",
+        });
+        expect(entryMetas(set)).toEqual(neutralExpected);
+      });
     });
 
     it("sets the configOptions of a session/fork on the fork, without an update", async () => {
