@@ -311,6 +311,14 @@ const CLAUDE_PATCHES = [
       "src/tests/v1/create-session-options.test.ts",
     ],
   },
+  {
+    name: "neutral-session-failure-rate-limit",
+    identityCommit: "f35eb858c7754db07a5862cbc1ae3cf9e5af58a7",
+    commit: "f35eb858c7754db07a5862cbc1ae3cf9e5af58a7",
+    upstreamPr: null,
+    files: ["src/session-failure-extension.ts", "src/v1/acp-agent.ts"],
+    tests: ["src/tests/v1/acp-agent.test.ts"],
+  },
 ];
 
 afterEach(() => {
