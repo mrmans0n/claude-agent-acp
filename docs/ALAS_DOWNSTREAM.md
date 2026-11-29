@@ -228,6 +228,13 @@ Claude Code's startup failure reason, and the metadata carries it, so a client c
 a refusal that no transport gets past from a server that failed to start. No opt-in:
 `_meta` is open to every client, and the text is unchanged.
 
+The neutral-session-failure-rate-limit patch adds `rateLimit` to the client-neutral
+`_meta.sessionFailure` record of a failure that the turn's `rate_limit` error caused: the
+turn's latest `rate_limit_event` info (`status`, `resetsAt`, `rateLimitType`, …), which
+upstream #1610 puts only on the JSON-RPC error data that a client of the typed lane never
+gets. Alas uses it to show when a rate-limited account can run again. The AIR form is
+unchanged.
+
 For each target release, `scripts/audit-downstream-patches.mjs` classifies every
 patch:
 
