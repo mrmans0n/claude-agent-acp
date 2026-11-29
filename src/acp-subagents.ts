@@ -9,6 +9,7 @@ import {
   clientSupportsAirCapability,
   isAirClient,
 } from "./air-extension.js";
+import type { WorkflowSnapshot } from "./workflow-progress.js";
 
 export { AIR_NATIVE_SUBAGENT_SESSIONS_CAPABILITY } from "./air-extension.js";
 
@@ -152,6 +153,8 @@ export type AsyncTaskProgressUpdate = {
   summary?: string;
   lastToolName?: string;
   usage?: { totalTokens: number; toolUses: number; durationMs: number };
+  /** The latest phases and agents of a workflow task, in full. */
+  workflow?: WorkflowSnapshot;
   /** Latest durable task log path. May arrive after spawn. */
   outputFilePath?: string;
   /** Originating tool call, when correlation becomes known after spawn. */
