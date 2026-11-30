@@ -1145,6 +1145,49 @@ describe("AsyncTaskRuntime", () => {
     expect(terminalIds).toEqual(["second", "first"]);
   });
 
+  it("sends a workflow's phases and agents when they change", async () => {
+    const published: AcpSessionNotification[] = [];
+    const runtime = new AsyncTaskRuntime(true, "session", async (notification) => {
+      published.push(notification);
+    });
+    const phases = [{ type: "workflow_phase", index: 0, title: "Count" }];
+    const running = { type: "workflow_agent", label: "two", state: "start", phaseIndex: 0 };
+
+    await runtime.taskStarted({
+      task_id: "workflow",
+      task_type: "local_workflow",
+      description: "Count",
+      tool_use_id: "workflow-tool",
+    });
+    await runtime.taskProgress({ task_id: "workflow", workflow_progress: [...phases, running] });
+    await runtime.taskProgress({ task_id: "workflow", summary: "Counting" });
+    await runtime.taskProgress({ task_id: "workflow", workflow_progress: [...phases, running] });
+    await runtime.taskProgress({
+      task_id: "workflow",
+      workflow_progress: [...phases, { ...running, state: "done", tokens: 120 }, { type: "other" }],
+    });
+
+    expect(published.slice(1).map(({ update }) => update)).toEqual([
+      {
+        sessionUpdate: "async_task_progress",
+        asyncTaskId: "workflow",
+        workflow: {
+          phases: [{ index: 0, title: "Count" }],
+          agents: [{ label: "two", state: "start", phaseIndex: 0 }],
+        },
+      },
+      { sessionUpdate: "async_task_progress", asyncTaskId: "workflow", summary: "Counting" },
+      {
+        sessionUpdate: "async_task_progress",
+        asyncTaskId: "workflow",
+        workflow: {
+          phases: [{ index: 0, title: "Count" }],
+          agents: [{ label: "two", state: "done", phaseIndex: 0, tokens: 120 }],
+        },
+      },
+    ]);
+  });
+
   it("keeps the updates of a held task behind its spawn", async () => {
     const published: AcpSessionNotification[] = [];
     const runtime = new AsyncTaskRuntime(true, "session", async (notification) => {

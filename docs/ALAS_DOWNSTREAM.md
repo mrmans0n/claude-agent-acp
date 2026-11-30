@@ -241,6 +241,13 @@ option entry carries `_meta.reasoningEfforts { version: 1, values, recommended }
 same levels as the AIR `reasoningEfforts` key that upstream #1692 sends to AIR clients only.
 An AIR client keeps the AIR form, and clients that do not opt in see no change.
 
+The v1-workflow-progress patch sends a workflow's phases and agents to a v1 client with
+async tasks. Upstream #1552 parses `workflow_progress` from a workflow's `task_progress`
+and lists it on the tool call for ACP v2 clients only; the v1 path dropped it. The
+workflow's `async_task_progress` now carries `workflow { phases, agents }`, the same
+parsed list, whenever it differs from the last one sent. Alas lists it under the
+workflow's background task. Clients without async tasks see no change.
+
 For each target release, `scripts/audit-downstream-patches.mjs` classifies every
 patch:
 

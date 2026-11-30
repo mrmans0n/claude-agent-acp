@@ -315,6 +315,19 @@ const CLAUDE_PATCH_IDENTITIES = [
     ],
     tests: ["src/tests/v1/create-session-options.test.ts"],
   },
+  {
+    name: "v1-workflow-progress",
+    identityCommit: "9abdf22ed021169ebbe88c5d9bbd672a2ac27ca9",
+    commit: "9abdf22ed021169ebbe88c5d9bbd672a2ac27ca9",
+    upstreamPr: null,
+    files: [
+      "docs/air-extensions.md",
+      "src/acp-subagents.ts",
+      "src/async-tasks.ts",
+      "src/v1/acp-agent.ts",
+    ],
+    tests: ["src/tests/async-tasks.test.ts"],
+  },
 ];
 
 function sameJson(left, right) {
