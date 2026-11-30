@@ -1268,6 +1268,11 @@ Its spawn, progress and state updates go there also after the subagent finished.
   `taskType` is `shell`, `workflow`, `monitor`, `task`, or the SDK value.
   `showInTranscript` is `false` when the SDK asks to skip the transcript.
 - `async_task_progress` carries only the changed fields: `description`, `summary`, `lastToolName`, `usage`, `outputFilePath`, and `toolCallId`.
+- The `async_task_progress` of a workflow also carries `workflow`, the full list of its phases and agents, when Claude Code reported one that differs from the last one sent.
+  It has `phases` (`index`, `title`) and `agents` (`label`, `state`, and the optional `phaseIndex`, `attempt`, `tokens`, `toolCalls`, `durationMs`, `lastToolName`, and `lastToolSummary`).
+  `state` is `start` while an agent runs and `done` when it finished, as Claude Code names them.
+  A report without a phase or agent list keeps the last one.
+  ACP v2 shows the same list on the workflow's tool call instead.
 - `async_task_state_update` carries `state` (`running`, `paused`, `completed`, `failed`, or `stopped`) and an optional `summary`.
 - For AIR with the `asyncTasks` capability, the Bash `tool_call_update` of a backgrounded command carries `_meta.jetbrains.air.asyncTasks.backgrounded: true`.
   The card then shows backgrounded work instead of finished work.
