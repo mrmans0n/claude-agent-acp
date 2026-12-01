@@ -56,6 +56,7 @@ import {
   startAroundRefusedMcpServers,
 } from "../mcp-servers.js";
 import { ALLOW_BYPASS, autoModeDisabled } from "../permissions/modes.js";
+import { followQueryPolicy } from "../query-settings.js";
 import {
   clientTakesPromptSuggestions,
   promptSuggestionOptions,
@@ -69,7 +70,8 @@ import {
 } from "../resumed-session.js";
 import { mergeEffortSettings } from "../session-effort.js";
 import { configuredSettings, resolveThinkingConfig } from "../session-env.js";
-import { resolveInitialPermissionMode } from "../session-mode.js";
+import { resolveInitialPermissionMode, startModeUnderPolicy } from "../session-mode.js";
+import { SESSION_READ_CAPABILITY, SESSION_READ_METHOD, SessionReads } from "../session-read.js";
 import { cutAtRewindPoint, prepareRewoundResume } from "../session-rewind.js";
 import { sanitizeTitle } from "../session-titles.js";
 import { renameSession } from "../session-index/rename.js";
@@ -102,16 +104,16 @@ import { ReplayHolds } from "./replay-hold.js";
 import { reportHooks } from "./reports.js";
 import { savedSessionStatus } from "../session-status.js";
 import { SessionRestarts, type SetupParams } from "./restarts.js";
+import { renderSessionRead } from "./session-read.js";
 import { V2Session, type SessionConnection } from "./session.js";
 import {
   afterSetupResponse,
   clientOptions,
-  REPLAY_COMPLETE,
   replayEndUpdate,
   sessionModels,
   withClientHooks,
 } from "./setup.js";
-import type { SubagentReplay } from "./subagent-replay.js";
+import { replaySessionHistory, type SubagentReplay } from "./subagent-replay.js";
 import { SubscriptionGuard } from "./subscription-guard.js";
 
 /** The sessions per `session/list` page. */
@@ -148,6 +150,11 @@ export function v2AgentApp(
       )
       .onRequest(v2.methods.agent.session.new, ({ params }) => agent.newSession(params))
       .onRequest(v2.methods.agent.session.resume, ({ params }) => agent.resumeSession(params))
+      .onRequest(
+        SESSION_READ_METHOD,
+        (params) => params,
+        ({ params, signal }) => agent.readSession(params, signal),
+      )
       .onRequest(v2.methods.agent.session.fork, ({ params }) => agent.forkSession(params))
       .onRequest(v2.methods.agent.session.list, ({ params }) => agent.listSessions(params))
       .onRequest(v2.methods.agent.session.close, ({ params }) => agent.closeSession(params))
@@ -196,6 +203,7 @@ class V2Agent implements AgentHandle, SessionConnection {
    * response, and nothing of the session after it.
    */
   private readonly resuming = new Map<string, Set<Promise<unknown>>>();
+  private readonly sessionReads = new SessionReads();
   /** What the resumes that replay hold back until their `replay_complete` (see `replay-hold.ts`). */
   private readonly replays = new ReplayHolds();
   /**
@@ -394,7 +402,7 @@ class V2Agent implements AgentHandle, SessionConnection {
       ? { ...airMeta, [NEUTRAL_FORK_POINT_KEY]: neutralForkPointCapability() }
       : airMeta;
     return {
-      ...(meta ? { _meta: meta } : {}),
+      _meta: { ...meta, sessionRead: SESSION_READ_CAPABILITY },
       protocolVersion: v2.PROTOCOL_VERSION,
       info: { name: packageJson.name, title: "Claude Agent", version: packageJson.version },
       capabilities: {
@@ -406,6 +414,25 @@ class V2Agent implements AgentHandle, SessionConnection {
       },
       authMethods,
     };
+  }
+
+  async readSession(params: unknown, signal: AbortSignal): Promise<{ cursorId?: string }> {
+    const sessionId = (params as { sessionId?: unknown } | null | undefined)?.sessionId;
+    if (typeof sessionId === "string" && this.children.has(sessionId)) {
+      throw restrictedChild(sessionId, "read");
+    }
+    const capabilities = this.clientCapabilities;
+    return this.sessionReads.read(params, {
+      protocol: 2,
+      capabilities,
+      cursors: true,
+      signal,
+      isOpen: (sessionId) =>
+        this.sessions.has(sessionId) || this.stopped.has(sessionId) || this.starting.has(sessionId),
+      replay: (sessionId, cwd) => renderSessionRead(sessionId, cwd, this.logger, capabilities),
+      send: (frame) =>
+        this.ctx.notify(v2.methods.client.session.update, frame as v2.UpdateSessionNotification),
+    });
   }
 
   /**
@@ -492,7 +519,7 @@ class V2Agent implements AgentHandle, SessionConnection {
    */
   resumeSession(params: v2.ResumeSessionRequest): Promise<v2.ResumeSessionResponse> {
     const { sessionId } = params;
-    const run = this.resume(params);
+    const run = this.sessionReads.transition(sessionId, "open", () => this.resume(params));
     let runs = this.resuming.get(sessionId);
     if (!runs) this.resuming.set(sessionId, (runs = new Set()));
     runs.add(run);
@@ -660,14 +687,16 @@ class V2Agent implements AgentHandle, SessionConnection {
   ): void {
     const { sessionId } = session;
     this.replays.replay(() => {
-      session.output.replay(
+      replaySessionHistory(
+        (notification) => this.send(notification),
+        session.output,
         messages,
-        subagents?.hooks(session.output, messages),
-        session.tasks.backgroundWork(sessionId),
-        session.tasks.replayedBackground(sessionId),
+        subagents,
+        {
+          background: session.tasks.backgroundWork(sessionId),
+          running: session.tasks.replayedBackground(sessionId),
+        },
       );
-      subagents?.finish();
-      this.send({ sessionId, update: REPLAY_COMPLETE });
       const end = replayEndUpdate(this.clientCapabilities);
       if (end) this.send({ sessionId, update: end });
       const unreplayed = session.tasks.unreplayedChildren(
@@ -740,7 +769,9 @@ class V2Agent implements AgentHandle, SessionConnection {
    * hooks in it, as in every query.
    *
    * It sends no update, and it creates, resumes and changes no session. A
-   * `sessionId` without a stored conversation fails with `-32002`.
+   * `sessionId` without a stored conversation fails with `-32002`. A start
+   * that would fail fails it too, e.g. when Claude Code skipped an invalid
+   * settings file.
    */
   async sessionOptions(params: v2.SessionOptionsRequest): Promise<v2.SessionOptionsResponse> {
     const { sessionId } = params;
@@ -792,6 +823,10 @@ class V2Agent implements AgentHandle, SessionConnection {
   /** Closing is idempotent: a session that is not active closes at once. */
   async closeSession({ sessionId }: v2.CloseSessionRequest): Promise<v2.CloseSessionResponse> {
     if (this.children.has(sessionId)) throw restrictedChild(sessionId, "close");
+    return this.sessionReads.transition(sessionId, "close", () => this.close(sessionId));
+  }
+
+  private async close(sessionId: string): Promise<v2.CloseSessionResponse> {
     // A restart that runs ends first, so the close ends the session it started.
     await this.restarts.closing(sessionId);
     // A resume that runs answers first: the close ends what it started, and
@@ -818,20 +853,22 @@ class V2Agent implements AgentHandle, SessionConnection {
   /** Deleting a session that does not exist succeeds, as v2 asks. */
   async deleteSession({ sessionId }: v2.DeleteSessionRequest): Promise<v2.DeleteSessionResponse> {
     if (this.children.has(sessionId)) throw restrictedChild(sessionId, "delete");
-    // A resume that runs, or its start, may make the session live.
-    await this.setupSettled(sessionId);
-    const live = this.sessions.get(sessionId);
-    if (live || this.stopped.has(sessionId)) await this.closeSession({ sessionId });
-    try {
-      // After a `session/set_title` of the session in flight.
-      const remove = () => deleteSession(sessionId, live ? { dir: live.cwd } : undefined);
-      await (this.transcripts ? this.transcripts.exclusive(sessionId, remove) : remove());
-    } catch (error) {
-      // A session without a transcript, such as one never prompted, has nothing to delete.
-      if (error instanceof Error && /not found/i.test(error.message)) return {};
-      throw error;
-    }
-    return {};
+    return this.sessionReads.transition(sessionId, "close", async () => {
+      // A resume that runs, or its start, may make the session live.
+      await this.setupSettled(sessionId);
+      const live = this.sessions.get(sessionId);
+      if (live || this.stopped.has(sessionId)) await this.close(sessionId);
+      try {
+        // After a `session/set_title` of the session in flight.
+        const remove = () => deleteSession(sessionId, live ? { dir: live.cwd } : undefined);
+        await (this.transcripts ? this.transcripts.exclusive(sessionId, remove) : remove());
+      } catch (error) {
+        // A session without a transcript, such as one never prompted, has nothing to delete.
+        if (error instanceof Error && /not found/i.test(error.message)) return {};
+        throw error;
+      }
+      return {};
+    });
   }
 
   /**
@@ -1196,10 +1233,11 @@ class V2Agent implements AgentHandle, SessionConnection {
       settings.getSettings().permissions?.disableBypassPermissionsMode !== "disable" &&
       client?.allowDangerouslySkipPermissions !== false;
     const allowAuto = !autoModeDisabled(settings.getSettings());
+    const spawnSettings = settings.getSettings();
     const { mode, builtInDefault } = resolveInitialPermissionMode(
       {
         resumed: resumed?.permissionMode,
-        defaultMode: settings.getSettings().permissions?.defaultMode,
+        defaultMode: spawnSettings.permissions?.defaultMode,
       },
       this.logger,
       { allowBypass, allowAuto },
@@ -1383,6 +1421,17 @@ class V2Agent implements AgentHandle, SessionConnection {
         throw error;
       }
     }
+    // From here on the settings include the policy Claude Code applies, which
+    // the host resolver can miss (see `followCliPolicy`). The bypass flag stays
+    // as it was decided before the query started. The mode is decided again:
+    // `SessionConfig.start` sets it on the query below.
+    const cliSettings = await followQueryPolicy(q, settings, this.logger);
+    const startMode = startModeUnderPolicy(
+      { allowBypass, allowAuto, mode, builtInDefault },
+      { resumed: resumed?.permissionMode },
+      { atStart: spawnSettings, withPolicy: settings.getSettings() },
+      this.logger,
+    );
     authStarted(sessionId, initialization.account);
     try {
       this.guard.sessionStarted(sessionId, initialization.account, settings.getApiKeyHelper());
@@ -1408,6 +1457,7 @@ class V2Agent implements AgentHandle, SessionConnection {
         sessionId,
         this.logger,
         configured,
+        cliSettings,
       );
     } catch (error) {
       // Claude Code refused a fresh session's model pin.
@@ -1417,13 +1467,14 @@ class V2Agent implements AgentHandle, SessionConnection {
     }
     // A failed sync of the mode is logged (`SessionModeManager.initialize`),
     // and a failed read of the agents or of ultracode leaves them out. Only
-    // the effort that `recommendedValue` sets can fail the start.
+    // the effort that `recommendedValue` sets, and settings files that Claude
+    // Code skipped, can fail the start.
     let config;
     try {
       config = await SessionConfig.start(
         sessionId,
         q,
-        { mode, builtInDefault, allowBypass, allowAuto },
+        { ...startMode, startedIn: mode },
         models.models,
         models.modelInfos,
         models.currentModelInfo,
@@ -1444,6 +1495,11 @@ class V2Agent implements AgentHandle, SessionConnection {
     } catch (error) {
       q.close();
       settings.dispose();
+      // A live session under this id keeps its entries.
+      if (!this.sessions.has(sessionId)) {
+        this.auth.sessionEnded(sessionId);
+        this.guard.sessionEnded(sessionId);
+      }
       throw error;
     }
     return {

@@ -610,7 +610,10 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       const initialize = zed("session-setup").find((record) => record.kind === "initialize")!
         .payload as Record<string, any>;
       expect(initialize.agentCapabilities._meta.claudeCode).toEqual({ promptQueueing: true });
-      expect(initialize._meta).toEqual({ steering: { supported: true } });
+      expect(initialize._meta).toEqual({
+        sessionRead: { supported: true },
+        steering: { supported: true },
+      });
     });
 
     it("sends terminal-auth commands that rerun this adapter with --cli", () => {
@@ -662,6 +665,7 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
             goal: expect.objectContaining({ version: 1 }),
           },
         },
+        sessionRead: { supported: true },
         steering: { supported: true },
       });
       const session = air("session-setup").find((record) => record.kind === "newSession")!
@@ -987,6 +991,18 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
         ._meta;
     const patch = (text: string) => ({ version: 1, format: "git_patch", text });
 
+    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+    // client-neutral diffPatch stays a top-level sibling of it.
+    it("advertises diffPatch next to the top-level sessionRead of a client that opts in", async () => {
+      const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
+        protocolVersion: 1,
+        clientCapabilities: { _meta: { diffPatch: { version: 1 } } },
+      });
+
+      expect(response._meta?.diffPatch).toEqual({ version: 1, format: "git_patch" });
+      expect(response._meta?.sessionRead).toEqual({ supported: true });
+    });
+
     // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
     // the client-neutral diffPatch key stays a top-level sibling of jetbrains.
     it("advertises diffPatch next to the AIR sessionRewind of a client that declares both", async () => {
@@ -1242,6 +1258,18 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
         },
       ],
     };
+
+    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+    // client-neutral planFile stays a top-level sibling of it.
+    it("advertises planFile next to the top-level sessionRead of a client that opts in", async () => {
+      const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
+        protocolVersion: 1,
+        clientCapabilities: { _meta: { planFile: { version: 1 } } },
+      });
+
+      expect(response._meta?.planFile).toEqual({ version: 1 });
+      expect(response._meta?.sessionRead).toEqual({ supported: true });
+    });
 
     // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
     // the client-neutral planFile key stays a top-level sibling of jetbrains.

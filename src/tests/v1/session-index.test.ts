@@ -318,7 +318,10 @@ describe("sessionIndex negotiation", () => {
       protocolVersion: 1,
       clientCapabilities: {},
     });
-    expect(nonAir._meta).toEqual({ steering: { supported: true } });
+    expect(nonAir._meta).toEqual({
+      sessionRead: { supported: true },
+      steering: { supported: true },
+    });
   });
 
   it("is advertised under top-level _meta.sessionIndex to a client that opts in without AIR", async () => {
@@ -327,6 +330,7 @@ describe("sessionIndex negotiation", () => {
       clientCapabilities: neutral(),
     });
     expect(response._meta).toEqual({
+      sessionRead: { supported: true },
       steering: { supported: true },
       sessionIndex: { version: 1, capabilities: indexCapabilities },
     });
@@ -339,7 +343,10 @@ describe("sessionIndex negotiation", () => {
         protocolVersion: 1,
         clientCapabilities: neutral(sessionIndex),
       });
-      expect(response._meta).toEqual({ steering: { supported: true } });
+      expect(response._meta).toEqual({
+        sessionRead: { supported: true },
+        steering: { supported: true },
+      });
     },
   );
 

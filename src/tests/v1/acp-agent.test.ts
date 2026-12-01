@@ -58,6 +58,7 @@ import {
 } from "../../usage-markdown.js";
 import { Pushable } from "../../utils.js";
 import {
+  cliSettingsReport,
   heldRequest,
   initializeClient,
   makeMockQuery,
@@ -976,6 +977,32 @@ describe("Central auth settings integration", () => {
     expect(notification).toHaveBeenLastCalledWith("_auth/status_update", {
       authStatus: { kind: "api_key", label: "Anthropic API key", detail: "API key helper" },
     });
+  });
+
+  it("reports the identity of a helper that only the CLI's policy names", async () => {
+    await writeFile(
+      path.join(process.env.CLAUDE_CONFIG_DIR!, "settings.json"),
+      JSON.stringify({ apiKeyHelper: "ordinary-helper" }),
+    );
+    querySpy.mockImplementation(
+      () =>
+        makeMockQuery({
+          initializationResult: async () => ({
+            models: [{ value: "id", displayName: "name", description: "description" }],
+            account: { apiProvider: "firstParty", apiKeySource: "apiKeyHelper" },
+          }),
+          getSettings: async () =>
+            cliSettingsReport({
+              user: { apiKeyHelper: "ordinary-helper" },
+              policy: { apiKeyHelper: "central proxy start" },
+            }),
+        }) as unknown as agentSdk.Query,
+    );
+    await agent.newSession({ cwd: fixture, mcpServers: [] });
+    // Never the identity of the user's own helper, which the session does not run.
+    expect(notification.mock.calls.map(([, params]) => params.authStatus.kind)).toEqual([
+      "gateway",
+    ]);
   });
 
   it.each(["central proxy start", "", "ordinary-helper"])(
@@ -6278,26 +6305,22 @@ describe("permission request cancellation", () => {
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
   });
 
-  // The client-neutral sessionRewind now replays below this patch (v0.113.0 sync);
-  // the client-neutral permissionPresentation and questionCustomAnswer key stays a top-level sibling of it.
-  it("advertises permissionPresentation and questionCustomAnswer next to the client-neutral sessionRewind of a client that opts into both", async () => {
+  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+  // client-neutral permissionPresentation and questionCustomAnswer stays a top-level sibling of it.
+  it("advertises permissionPresentation and questionCustomAnswer next to the top-level sessionRead of a client that opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
       clientCapabilities: {
-        _meta: {
-          permissionPresentation: { version: 1 },
-          questionCustomAnswer: { version: 1 },
-          sessionRewind: { version: 1 },
-        },
+        _meta: { permissionPresentation: { version: 1 }, questionCustomAnswer: { version: 1 } },
       },
     });
 
     expect(response._meta?.permissionPresentation).toEqual({ version: 1 });
     expect(response._meta?.questionCustomAnswer).toEqual({ version: 1 });
-    expect(response._meta?.sessionRewind).toEqual({ version: 1 });
+    expect(response._meta?.sessionRead).toEqual({ supported: true });
   });
 
   it("sends a neutral permissionPresentation client one ExitPlanMode record with and without clear-context options", async () => {
@@ -13111,6 +13134,35 @@ describe("stop reason propagation", () => {
       expect(neutralFromMeta(response._meta)).toMatchObject({ kind: "rate_limited", rateLimit });
     });
 
+    // The record carries the rate_limit_event info as Claude Code reports it,
+    // the overage fields included, not only its status and reset time.
+    it("carries the whole rate limit info, overage fields included", async () => {
+      const { agent } = await neutralAgent();
+      const rateLimit = {
+        status: "rejected",
+        resetsAt: 1700000000,
+        rateLimitType: "seven_day",
+        utilization: 1,
+        overageStatus: "rejected",
+        overageResetsAt: 1700003600,
+        isUsingOverage: false,
+      };
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: rateLimit,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("rate_limit", "Rate limited."),
+        failedResult("Rate limited."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect((neutralFromMeta(response._meta) as any)?.rateLimit).toEqual(rateLimit);
+    });
+
     it("sends no rate limit on a failure that is not one", async () => {
       const { agent } = await neutralAgent();
       injectSession(agent, [
@@ -14868,24 +14920,19 @@ describe("model refusal fallback handling", () => {
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
   });
 
-  // The client-neutral sessionRewind now replays below this patch (v0.113.0 sync);
-  // the client-neutral sessionFailure key stays a top-level sibling of it.
-  it("advertises sessionFailure next to the client-neutral sessionRewind of a client that opts into both", async () => {
+  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+  // client-neutral sessionFailure stays a top-level sibling of it.
+  it("advertises sessionFailure next to the top-level sessionRead of a client that opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: {
-        _meta: {
-          sessionFailure: { version: 1 },
-          sessionRewind: { version: 1 },
-        },
-      },
+      clientCapabilities: { _meta: { sessionFailure: { version: 1 } } },
     });
 
     expect(response._meta?.sessionFailure).toEqual({ version: 1 });
-    expect(response._meta?.sessionRewind).toEqual({ version: 1 });
+    expect(response._meta?.sessionRead).toEqual({ supported: true });
   });
 
   it("publishes the model fallback as a neutral advisory without ACP notices", async () => {
@@ -15892,6 +15939,21 @@ describe("skill commands in available_commands_update", () => {
     expect(commands.find((c) => c.name === "mcp:review")?._meta).toBeUndefined();
   });
 
+  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+  // client-neutral commandPresentation stays a top-level sibling of it.
+  it("advertises commandPresentation next to the top-level sessionRead of a client that opts in", async () => {
+    const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    }).initialize({
+      protocolVersion: 1,
+      clientCapabilities: { _meta: { commandPresentation: { version: 1 } } },
+    });
+
+    expect(response._meta?.commandPresentation).toEqual({ version: 1 });
+    expect(response._meta?.sessionRead).toEqual({ supported: true });
+  });
+
   // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
   // the client-neutral commandPresentation key stays a top-level sibling of jetbrains.
   it("advertises commandPresentation next to the AIR sessionRewind of a client that declares both", async () => {
@@ -15932,24 +15994,19 @@ describe("skill commands in available_commands_update", () => {
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
   });
 
-  // The client-neutral sessionRewind now replays below this patch (v0.113.0 sync);
-  // the client-neutral loadReplayEnd key stays a top-level sibling of it.
-  it("advertises loadReplayEnd next to the client-neutral sessionRewind of a client that opts into both", async () => {
+  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+  // client-neutral loadReplayEnd stays a top-level sibling of it.
+  it("advertises loadReplayEnd next to the top-level sessionRead of a client that opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: {
-        _meta: {
-          loadReplayEnd: { version: 1 },
-          sessionRewind: { version: 1 },
-        },
-      },
+      clientCapabilities: { _meta: { loadReplayEnd: { version: 1 } } },
     });
 
     expect(response._meta?.loadReplayEnd).toEqual({ version: 1 });
-    expect(response._meta?.sessionRewind).toEqual({ version: 1 });
+    expect(response._meta?.sessionRead).toEqual({ supported: true });
   });
 
   it("marks a skill in the client-neutral form for a client that opts in", async () => {
@@ -16674,24 +16731,19 @@ describe("logout", () => {
       expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
     });
 
-    // The client-neutral sessionRewind now replays below this patch (v0.113.0 sync);
-    // the client-neutral agentFileChangeReport key stays a top-level sibling of it.
-    it("advertises agentFileChangeReport next to the client-neutral sessionRewind of a client that opts into both", async () => {
+    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+    // client-neutral agentFileChangeReport stays a top-level sibling of it.
+    it("advertises agentFileChangeReport next to the top-level sessionRead of a client that opts in", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
       }).initialize({
         protocolVersion: 1,
-        clientCapabilities: {
-          _meta: {
-            agentFileChangeReport: { version: 1 },
-            sessionRewind: { version: 1 },
-          },
-        },
+        clientCapabilities: { _meta: { agentFileChangeReport: { version: 1 } } },
       });
 
       expect(response._meta?.agentFileChangeReport).toEqual({ version: 1 });
-      expect(response._meta?.sessionRewind).toEqual({ version: 1 });
+      expect(response._meta?.sessionRead).toEqual({ supported: true });
     });
 
     it("advertises it at top level to a client that opts in, with no AIR key", async () => {
@@ -16951,24 +17003,19 @@ describe("session/fork", () => {
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
   });
 
-  // The client-neutral sessionRewind now replays below this patch (v0.113.0 sync);
-  // the client-neutral promptSuggestions key stays a top-level sibling of it.
-  it("advertises promptSuggestions next to the client-neutral sessionRewind of a client that opts into both", async () => {
+  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+  // client-neutral promptSuggestions stays a top-level sibling of it.
+  it("advertises promptSuggestions next to the top-level sessionRead of a client that opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: {
-        _meta: {
-          promptSuggestions: { version: 1 },
-          sessionRewind: { version: 1 },
-        },
-      },
+      clientCapabilities: { _meta: { promptSuggestions: { version: 1 } } },
     });
 
     expect(response._meta?.promptSuggestions).toEqual({ version: 1 });
-    expect(response._meta?.sessionRewind).toEqual({ version: 1 });
+    expect(response._meta?.sessionRead).toEqual({ supported: true });
   });
 
   it("gives a neutral promptSuggestions client only the prediction of the prompt that asked", async () => {
@@ -19506,6 +19553,59 @@ describe("usage_update computation", () => {
   });
 });
 
+describe("permission mode that Claude Code reports", () => {
+  it.each([
+    [
+      // What Claude Code 2.1.333 sends once it left `auto` because settings disable Auto mode.
+      "a status frame",
+      { type: "system", subtype: "status", status: null, permissionMode: "default" },
+    ],
+    [
+      // The start of a turn. Claude Code does not always send the status frame of that change.
+      "the init frame of a turn",
+      { type: "system", subtype: "init", permissionMode: "default" },
+    ],
+  ])("records the mode of %s, and tells the client", async (_, frame) => {
+    const updates: SessionNotification[] = [];
+    const agent = new ClaudeAcpAgent(
+      {
+        sessionUpdate: async (notification: SessionNotification) => {
+          updates.push(notification);
+        },
+      } as unknown as AcpClient,
+      { log: vi.fn(), error: vi.fn() },
+    );
+    await initializeClient(agent, {});
+    const input = new Pushable<any>();
+    async function* messages() {
+      const { value } = await input[Symbol.asyncIterator]().next();
+      yield { ...frame, uuid: randomUUID(), session_id: "test-session" };
+      yield userEcho(value);
+      yield successfulResultMessage();
+      yield { type: "system", subtype: "session_state_changed", state: "idle" };
+    }
+    agent.sessions["test-session"] = mockSessionState({
+      query: wrapQuery(messages()),
+      input,
+      modes: {
+        currentModeId: "auto",
+        availableModes: [
+          { id: "default", name: "Manual" },
+          { id: "auto", name: "Auto" },
+        ],
+      },
+    });
+
+    await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "hi" }] });
+
+    expect(agent.sessions["test-session"]!.modes.currentModeId).toBe("default");
+    expect(updates.map((notification) => notification.update)).toContainEqual({
+      sessionUpdate: "current_mode_update",
+      currentModeId: "default",
+    });
+  });
+});
+
 describe("foreground fork tool results", () => {
   it.each([
     ["plain", {}, null],
@@ -19570,8 +19670,9 @@ describe("foreground fork tool results", () => {
           ],
           parent,
         );
-        // The fork inherits a result for its own launch. It cannot complete
-        // that call: the launching side sends the actual report later.
+        // The fork inherits a result for its own launch, which Claude Code
+        // before 2.1.332 streams. It cannot complete that call: the
+        // launching side sends the actual report later.
         yield user([toolResult("toolu_fork", "Fork started — that fork is you.")], "toolu_fork");
         yield assistant(
           [
@@ -25319,6 +25420,25 @@ describe("terminal of a command in the background", () => {
     ]);
   });
 
+  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+  // client-neutral async-tasks stays a top-level sibling of it.
+  it("advertises async-tasks next to the top-level sessionRead of a client that opts in", async () => {
+    const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    }).initialize({
+      protocolVersion: 1,
+      clientCapabilities: { _meta: { "async-tasks": true } },
+    });
+
+    expect(response._meta?.["async-tasks"]).toEqual({
+      version: 1,
+      controlMethod: ASYNC_TASK_CONTROL_METHOD,
+      actions: ["stop"],
+    });
+    expect(response._meta?.sessionRead).toEqual({ supported: true });
+  });
+
   it("keeps a provider-neutral async-task client's terminal running without the AIR marker", async () => {
     const capabilities = { _meta: { "async-tasks": true, terminal_output: true } };
     expect(await terminalExits(capabilities)).toEqual([
@@ -28543,13 +28663,14 @@ describe("deferred settlement for live background subagents (issues #864/#866)",
   describe("autonomous turn as an async task", () => {
     const airAgent = async (capabilities: string[] = ["asyncTasks"]) => {
       const updates: AcpSessionNotification[] = [];
+      const logger = { log: vi.fn(), error: vi.fn() };
       const agent = new ClaudeAcpAgent(
         {
           sessionUpdate: async (notification: AcpSessionNotification) => {
             updates.push(notification);
           },
         } as unknown as AcpClient,
-        { log: () => {}, error: () => {} },
+        logger,
       );
       await agent.initialize({
         protocolVersion: 1,
@@ -28561,7 +28682,7 @@ describe("deferred settlement for live background subagents (issues #864/#866)",
         updates.flatMap(({ update }) =>
           update.sessionUpdate.startsWith("async_task_") ? [update as any] : [],
         );
-      return { agent, updates, asyncTaskUpdates };
+      return { agent, updates, asyncTaskUpdates, logger };
     };
 
     const shellNotification = () => ({
@@ -28940,6 +29061,236 @@ describe("deferred settlement for live background subagents (issues #864/#866)",
       ]);
     });
 
+    describe("stop while a prompt waits", () => {
+      /** An autonomous turn is running and a prompt waits behind it. `finish`
+       *  lets the CLI emit the interrupted result, then the waiting prompt's
+       *  echo, answer and result, as the real CLI orders them. */
+      const waitingPromptScenario = async (options: {
+        lifecycle: boolean;
+        interruptedOrigin?: Record<string, unknown>;
+      }) => {
+        const { agent, asyncTaskUpdates, logger } = await airAgent();
+        let wake = () => {};
+        const woken = new Promise<void>((resolve) => (wake = resolve));
+        let finish = () => {};
+        const finished = new Promise<void>((resolve) => (finish = resolve));
+        injectGeneratorSession(agent, (input) => {
+          async function* messageGenerator() {
+            const iter = input[Symbol.asyncIterator]();
+            const first = await iter.next();
+            if (options.lifecycle) yield lifecycleInit;
+            yield userEcho(first.value);
+            yield running();
+            yield resultMessage();
+            yield idle();
+            await woken;
+            yield running();
+            yield assistantText("on my own");
+            const waiting = await iter.next();
+            await finished;
+            yield {
+              ...assistantText("partial"),
+              aborted: true,
+            };
+            yield {
+              type: "user",
+              message: {
+                role: "user",
+                content: [{ type: "text", text: "[Request interrupted by user]" }],
+              },
+              parent_tool_use_id: null,
+              uuid: randomUUID(),
+              session_id: "test-session",
+            };
+            yield resultMessage({
+              subtype: "error_during_execution",
+              is_error: true,
+              stop_reason: null,
+              terminal_reason: "aborted_streaming",
+              ...(options.interruptedOrigin ? { origin: options.interruptedOrigin } : {}),
+            });
+            if (options.lifecycle) yield lifecycleFrame(waiting.value.uuid, "started");
+            yield userEcho(waiting.value);
+            yield assistantText("answer to the waiting prompt");
+            yield resultMessage({ user_message_uuids: [waiting.value.uuid] });
+            if (options.lifecycle) yield lifecycleFrame(waiting.value.uuid, "completed");
+            yield idle();
+          }
+          return messageGenerator();
+        });
+
+        await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+        wake();
+        await waitFor(() => asyncTaskUpdates().length === 1);
+        const waitingPrompt = agent.prompt({
+          sessionId: "test-session",
+          prompt: [{ type: "text", text: "and this" }],
+        });
+        const session = agent.sessions["test-session"]!;
+        await waitFor(() => (session.turnQueue ?? []).some((turn: any) => !turn.settled));
+        const promptUuid = session.turnQueue!.find((turn: any) => !turn.settled)!.promptUuid;
+        const stop = () =>
+          agent.stopAsyncTask({
+            sessionId: "test-session",
+            asyncTaskId: asyncTaskUpdates()[0].asyncTaskId,
+          });
+        return {
+          agent,
+          session,
+          asyncTaskUpdates,
+          logger,
+          waitingPrompt,
+          promptUuid,
+          stop,
+          finish,
+        };
+      };
+
+      // The result carries the origin that the real CLI gives the interrupted turn.
+      const taskNotificationOrigin = { kind: "task-notification", producer: "session-task" };
+
+      it.each([
+        ["with its task-notification origin", taskNotificationOrigin],
+        // A scheduler fire starts the turn, and its results have no origin.
+        ["without an origin after a scheduler fire", undefined],
+      ])(
+        "keeps the waiting prompt and runs it next, interrupted result %s",
+        async (_name, origin) => {
+          const { session, asyncTaskUpdates, waitingPrompt, promptUuid, stop, finish } =
+            await waitingPromptScenario({ lifecycle: true, interruptedOrigin: origin });
+          vi.mocked(session.query.interrupt).mockResolvedValue({
+            still_queued: [promptUuid],
+          } as any);
+
+          await expect(stop()).resolves.toEqual({ stopped: true });
+          expect(session.query.interrupt).toHaveBeenCalledTimes(1);
+          finish();
+
+          await expect(waitingPrompt).resolves.toMatchObject({ stopReason: "end_turn" });
+          expect(asyncTaskUpdates().map((update) => update.state ?? update.sessionUpdate)).toEqual([
+            "async_task_spawned",
+            "stopped",
+          ]);
+        },
+      );
+
+      it("rejects the stop and releases the claim when the interrupt fails", async () => {
+        const { session, waitingPrompt, promptUuid, stop, finish } = await waitingPromptScenario({
+          lifecycle: true,
+          interruptedOrigin: taskNotificationOrigin,
+        });
+        vi.mocked(session.query.interrupt).mockRejectedValueOnce(new Error("interrupt failed"));
+
+        await expect(stop()).rejects.toThrow("interrupt failed");
+
+        vi.mocked(session.query.interrupt).mockResolvedValue({ still_queued: [promptUuid] } as any);
+        await expect(stop()).resolves.toEqual({ stopped: true });
+        finish();
+        await waitingPrompt;
+      });
+
+      it("logs a waiting prompt that the interrupt receipt does not list as still queued", async () => {
+        const { session, logger, waitingPrompt, promptUuid, stop, finish } =
+          await waitingPromptScenario({
+            lifecycle: true,
+            interruptedOrigin: taskNotificationOrigin,
+          });
+        vi.mocked(session.query.interrupt).mockResolvedValue({ still_queued: [] } as any);
+
+        await stop();
+        expect(logger.log).toHaveBeenCalledWith(expect.stringContaining(promptUuid));
+        finish();
+        await waitingPrompt;
+      });
+
+      it.each([
+        [
+          "Claude Code already dispatched the prompt into a turn",
+          true,
+          (session: any) => {
+            session.turnQueue.find((turn: any) => !turn.settled).commandStarted = false;
+          },
+          (session: any) => {
+            session.turnQueue.find((turn: any) => !turn.settled).commandStarted = true;
+          },
+        ],
+        [
+          "the CLI sends no lifecycle frames",
+          false,
+          (session: any) => {
+            session.msgLifecycleV1 = true;
+          },
+          () => {},
+        ],
+      ])("refuses the stop when %s", async (_name, lifecycle, allow, deny) => {
+        const { session, waitingPrompt, stop, finish } = await waitingPromptScenario({
+          lifecycle,
+          interruptedOrigin: taskNotificationOrigin,
+        });
+        deny(session);
+
+        await expect(stop()).resolves.toEqual({ stopped: false });
+        expect(session.query.interrupt).not.toHaveBeenCalled();
+
+        // The refusal released the claim: the same task can be stopped once the prompt qualifies.
+        allow(session);
+        vi.mocked(session.query.interrupt).mockResolvedValue({ still_queued: [] } as any);
+        await expect(stop()).resolves.toEqual({ stopped: true });
+        finish();
+        await waitingPrompt;
+      });
+    });
+
+    // The interrupted result with the autonomous origin ends the debt that the
+    // stop owes, so a later prompt's origin-less aborted result is that prompt's.
+    it("ends a later prompt at its own aborted result after a stop", async () => {
+      const { agent, asyncTaskUpdates } = await airAgent();
+      let wake = () => {};
+      const woken = new Promise<void>((resolve) => (wake = resolve));
+      let finish = () => {};
+      const finished = new Promise<void>((resolve) => (finish = resolve));
+      injectGeneratorSession(agent, (input) => {
+        async function* messageGenerator() {
+          const iter = input[Symbol.asyncIterator]();
+          yield userEcho((await iter.next()).value);
+          yield running();
+          yield resultMessage();
+          yield idle();
+          await woken;
+          yield running();
+          yield assistantText("on my own");
+          await finished;
+          const aborted = {
+            subtype: "error_during_execution",
+            is_error: true,
+            stop_reason: null,
+            terminal_reason: "aborted_streaming",
+          };
+          yield resultMessage({ ...aborted, origin: { kind: "task-notification" } });
+          yield idle();
+          yield userEcho((await iter.next()).value);
+          yield running();
+          // A CLI that does not stamp results: no origin and no user_message_uuid(s).
+          yield resultMessage(aborted);
+          yield idle();
+        }
+        return messageGenerator();
+      });
+
+      await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+      wake();
+      await waitFor(() => asyncTaskUpdates().length === 1);
+      await agent.stopAsyncTask({
+        sessionId: "test-session",
+        asyncTaskId: asyncTaskUpdates()[0].asyncTaskId,
+      });
+      finish();
+
+      await expect(
+        agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "next" }] }),
+      ).rejects.toThrow("error_during_execution");
+    });
+
     it("publishes nothing to a client without async tasks", async () => {
       const { agent, asyncTaskUpdates } = await airAgent([]);
       injectGeneratorSession(agent, (input) => {
@@ -29142,6 +29493,21 @@ describe("turn steering (_session/steering)", () => {
    *   list keeps the v0.98 session index capabilities (`sessionBatchGet` included).
    *   The context usage opt-in is a sibling key and changes nothing under AIR's key.
    */
+  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+  // client-neutral contextUsage stays a top-level sibling of it.
+  it("advertises contextUsage next to the top-level sessionRead of a client that opts in", async () => {
+    const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    }).initialize({
+      protocolVersion: 1,
+      clientCapabilities: { _meta: { contextUsage: true } },
+    });
+
+    expect(response._meta?.contextUsage).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({ supported: true });
+  });
+
   it("advertises context usage to an AIR client next to its unchanged AIR capabilities", async () => {
     const agent = createMockAgent();
     const air = { jetbrains: { air: { version: 1, capabilities: ["sessionIndex"] } } };
@@ -29257,6 +29623,25 @@ describe("turn steering (_session/steering)", () => {
         },
       },
     });
+  });
+
+  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+  // client-neutral goal stays a top-level sibling of it.
+  it("advertises goal next to the top-level sessionRead of a client that opts in", async () => {
+    const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    }).initialize({
+      protocolVersion: 1,
+      clientCapabilities: { _meta: { goal: {} } },
+    });
+
+    expect(response._meta?.goal).toEqual({
+      version: 1,
+      controlMethod: GOAL_CONTROL_METHOD,
+      actions: ["set", "clear"],
+    });
+    expect(response._meta?.sessionRead).toEqual({ supported: true });
   });
 
   // v0.112.0 (#1704): the AIR capability list that goalMeta() wraps now ends
@@ -33307,24 +33692,19 @@ describe("agent selection config option", () => {
       expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
     });
 
-    // The client-neutral sessionRewind now replays below this patch (v0.113.0 sync);
-    // the client-neutral recommendedConfigValue key stays a top-level sibling of it.
-    it("advertises recommendedConfigValue next to the client-neutral sessionRewind of a client that opts into both", async () => {
+    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+    // client-neutral recommendedConfigValue stays a top-level sibling of it.
+    it("advertises recommendedConfigValue next to the top-level sessionRead of a client that opts in", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
       }).initialize({
         protocolVersion: 1,
-        clientCapabilities: {
-          _meta: {
-            recommendedConfigValue: { version: 1 },
-            sessionRewind: { version: 1 },
-          },
-        },
+        clientCapabilities: { _meta: { recommendedConfigValue: { version: 1 } } },
       });
 
       expect(response._meta?.recommendedConfigValue).toEqual({ version: 1 });
-      expect(response._meta?.sessionRewind).toEqual({ version: 1 });
+      expect(response._meta?.sessionRead).toEqual({ supported: true });
     });
 
     it("keeps the neutral recommendation on the model option that a model switch rebuilds", async () => {
