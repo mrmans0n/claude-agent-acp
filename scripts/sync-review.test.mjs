@@ -69,11 +69,6 @@ describe("sync review artifact", () => {
         automatic: false,
       },
     },
-    // An inline array that ends at the print width wraps when a comma follows it, and stays inline
-    // when it is the last member.
-    { files: ["x".repeat(85)], tests: ["src/tests/agent.test.ts"] },
-    { tests: ["src/tests/agent.test.ts"], files: ["x".repeat(85)] },
-    { patches: [["x".repeat(92)], ["y"]] },
   ])("serializes generated sync JSON as a repository-formatter fixed point", async (artifact) => {
     const formatted = formatSyncJson(artifact);
 

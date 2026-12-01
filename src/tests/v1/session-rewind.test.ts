@@ -239,6 +239,17 @@ describe("_session/rewind on v1", { timeout: 10_000 }, () => {
       expect((response._meta as any)?.jetbrains).toBeUndefined();
     });
 
+    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
+    // client-neutral sessionRewind stays a top-level sibling of it.
+    it("answers a neutral opt-in next to the top-level sessionRead", async () => {
+      const response = (await agent.initialize({
+        protocolVersion: 1,
+        clientCapabilities: NEUTRAL_REWIND_CLIENT,
+      })) as InitializeResponse;
+      expect((response._meta as any)?.sessionRewind).toEqual({ version: 1 });
+      expect((response._meta as any)?.sessionRead).toEqual({ supported: true });
+    });
+
     it.each([
       ["a client that declares sessionRewind", REWIND_CLIENT, { fork: {}, rewind: {} }],
       ["a client of the neutral form", NEUTRAL_REWIND_CLIENT, { fork: {}, rewind: {} }],

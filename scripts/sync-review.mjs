@@ -48,28 +48,17 @@ export function validateRetiredCommits(entries) {
   return entries ?? [];
 }
 
-// suffixWidth is the comma that follows a non-last member: Prettier counts it toward the print width.
-function formatJsonValue(value, indent, prefixWidth = indent, suffixWidth = 0) {
+function formatJsonValue(value, indent, prefixWidth = indent) {
   if (Array.isArray(value)) {
     if (value.length === 0) return "[]";
     const primitiveEntries = value.every((entry) => entry === null || typeof entry !== "object");
     const inline = primitiveEntries
       ? `[${value.map((entry) => JSON.stringify(entry)).join(", ")}]`
       : JSON.stringify(value);
-    if (primitiveEntries && prefixWidth + inline.length + suffixWidth <= JSON_PRINT_WIDTH) {
-      return inline;
-    }
+    if (primitiveEntries && prefixWidth + inline.length <= JSON_PRINT_WIDTH) return inline;
     const childIndent = indent + 2;
     const body = value
-      .map(
-        (entry, index) =>
-          `${" ".repeat(childIndent)}${formatJsonValue(
-            entry,
-            childIndent,
-            childIndent,
-            index < value.length - 1 ? 1 : 0,
-          )}`,
-      )
+      .map((entry) => `${" ".repeat(childIndent)}${formatJsonValue(entry, childIndent)}`)
       .join(",\n");
     return `[\n${body}\n${" ".repeat(indent)}]`;
   }
@@ -78,13 +67,12 @@ function formatJsonValue(value, indent, prefixWidth = indent, suffixWidth = 0) {
     if (entries.length === 0) return "{}";
     const propertyIndent = indent + 2;
     const body = entries
-      .map(([key, entry], index) => {
+      .map(([key, entry]) => {
         const prefix = `${JSON.stringify(key)}: `;
         return `${" ".repeat(propertyIndent)}${prefix}${formatJsonValue(
           entry,
           propertyIndent,
           propertyIndent + prefix.length,
-          index < entries.length - 1 ? 1 : 0,
         )}`;
       })
       .join(",\n");

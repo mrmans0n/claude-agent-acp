@@ -280,54 +280,6 @@ const CLAUDE_PATCH_IDENTITIES = [
     files: ["docs/air-extensions.md", "src/session-rewind.ts", "src/v1/acp-agent.ts"],
     tests: ["src/tests/v1/session-rewind.test.ts"],
   },
-  {
-    name: "notice-meta",
-    identityCommit: "d1b4188563e6f516e83fad14076d25721eea732d",
-    commit: "d1b4188563e6f516e83fad14076d25721eea732d",
-    upstreamPr: null,
-    files: ["src/mcp-servers.ts", "src/session-notices.ts", "src/v1/acp-agent.ts"],
-    tests: [
-      "src/tests/mcp-servers.test.ts",
-      "src/tests/session-notices.test.ts",
-      "src/tests/v1/acp-agent.test.ts",
-      "src/tests/v1/create-session-options.test.ts",
-    ],
-  },
-  {
-    name: "neutral-session-failure-rate-limit",
-    identityCommit: "f35eb858c7754db07a5862cbc1ae3cf9e5af58a7",
-    commit: "f35eb858c7754db07a5862cbc1ae3cf9e5af58a7",
-    upstreamPr: null,
-    files: ["src/session-failure-extension.ts", "src/v1/acp-agent.ts"],
-    tests: ["src/tests/v1/acp-agent.test.ts"],
-  },
-  {
-    name: "neutral-reasoning-efforts",
-    identityCommit: "c23517c3c2469860556d99406d1998218ebd8bb3",
-    commit: "c23517c3c2469860556d99406d1998218ebd8bb3",
-    upstreamPr: null,
-    files: [
-      "src/session-config-options.ts",
-      "src/session-effort.ts",
-      "src/session-model.ts",
-      "src/tool-calls/client-capabilities.ts",
-      "src/v1/acp-agent.ts",
-    ],
-    tests: ["src/tests/v1/create-session-options.test.ts"],
-  },
-  {
-    name: "v1-workflow-progress",
-    identityCommit: "9abdf22ed021169ebbe88c5d9bbd672a2ac27ca9",
-    commit: "9abdf22ed021169ebbe88c5d9bbd672a2ac27ca9",
-    upstreamPr: null,
-    files: [
-      "docs/air-extensions.md",
-      "src/acp-subagents.ts",
-      "src/async-tasks.ts",
-      "src/v1/acp-agent.ts",
-    ],
-    tests: ["src/tests/async-tasks.test.ts"],
-  },
 ];
 
 function sameJson(left, right) {

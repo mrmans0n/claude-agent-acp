@@ -32,6 +32,8 @@ let initModels: Record<string, unknown>[] | undefined;
 /** Holds the CLI initialization until the test resolves it. */
 let initGate: Promise<void> | undefined;
 let initError: Error | undefined;
+/** The settings files that Claude Code reports as skipped (`get_settings` `errors`). */
+let settingsErrors: Array<{ file?: string; path: string; message: string }> | undefined;
 /** When set, Claude Code refuses a start that has MCP servers with it. */
 let mcpServersRefusal: Error | undefined;
 let missingConversation: string | undefined;
@@ -94,6 +96,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
           contextUsageCalls.push(opts);
           return contextUsageResult ? contextUsageResult() : Promise.resolve(DEFAULT_CONTEXT_USAGE);
         },
+        getSettings: async () => ({ applied: {}, errors: settingsErrors }),
         mcpServerStatus: () => mcpServerStatusResult(),
         mcpAuthenticate: (serverName: string) => mcpAuthenticateImpl(serverName),
         ...(enableRemoteControlImpl ? { enableRemoteControl: enableRemoteControlImpl } : {}),
@@ -153,6 +156,7 @@ describe("createSession options merging", () => {
     initModels = undefined;
     initGate = undefined;
     initError = undefined;
+    settingsErrors = undefined;
     mcpServersRefusal = undefined;
     missingConversation = undefined;
     optionsRefusal = undefined;
@@ -743,54 +747,36 @@ describe("createSession options merging", () => {
   });
 
   it.each([
-    { name: "sends MCP servers as the CLI takes them", option: "mcpServersDelivery" },
-    {
-      name: "lets a caller choose the MCP delivery",
-      option: "mcpServersDelivery",
-      own: "initialize",
-    },
-    { name: "sends settings as the CLI takes them", option: "settingsDelivery" },
-    {
-      name: "lets a caller choose settings delivery",
-      option: "settingsDelivery",
-      own: "initialize",
-    },
+    { name: "sends MCP servers over stdin", option: "mcpServersDelivery" },
+    { name: "lets a caller choose the MCP delivery", option: "mcpServersDelivery", own: "argv" },
+    { name: "sends settings over stdin", option: "settingsDelivery" },
+    { name: "lets a caller choose settings delivery", option: "settingsDelivery", own: "argv" },
   ])("$name", async ({ option, own }) => {
-    // A CLI that CLAUDE_CODE_EXECUTABLE names gets both in flags.
-    // `vitest.config.ts` sets the variable for unit runs only.
-    vi.stubEnv("CLAUDE_CODE_EXECUTABLE", "/usr/bin/false");
-    onTestFinished(() => {
-      vi.unstubAllEnvs();
-    });
-
     await agent.newSession({
       cwd: process.cwd(),
       mcpServers: [],
       ...(own && { _meta: { claudeCode: { options: { [option]: own } } } }),
     });
 
-    expect((capturedOptions as Record<string, unknown>)[option]).toBe(own ?? "argv");
+    expect((capturedOptions as Record<string, unknown>)[option]).toBe(own ?? "initialize");
   });
 
   // v0.108.0 (#1647) sets the MCP delivery next to the predicted follow-up
   // prompt, and v0.109.0 (#1669) the settings delivery with it, before the
-  // caller's options, which win over all three.
+  // caller's options, which win over all three. Since v0.114.0 (#1741) both
+  // go over stdin to every Claude Code, a CLAUDE_CODE_EXECUTABLE one too.
   it.each([
     ["a client of the client-neutral form", { _meta: { promptSuggestions: { version: 1 } } }, true],
     ["any other client", {}, false],
   ])(
     "sets the MCP and settings delivery next to the predicted follow-up prompt of %s",
     async (_label, clientCapabilities, predicts) => {
-      vi.stubEnv("CLAUDE_CODE_EXECUTABLE", "/usr/bin/false");
-      onTestFinished(() => {
-        vi.unstubAllEnvs();
-      });
       await agent.initialize({ protocolVersion: 1, clientCapabilities });
       await agent.newSession({ cwd: process.cwd(), mcpServers: [] });
       expect(capturedOptions!.promptSuggestions).toBe(predicts ? true : undefined);
       expect(capturedOptions).toMatchObject({
-        mcpServersDelivery: "argv",
-        settingsDelivery: "argv",
+        mcpServersDelivery: "initialize",
+        settingsDelivery: "initialize",
       });
 
       await agent.newSession({
@@ -800,16 +786,16 @@ describe("createSession options merging", () => {
           claudeCode: {
             options: {
               promptSuggestions: !predicts,
-              mcpServersDelivery: "initialize",
-              settingsDelivery: "initialize",
+              mcpServersDelivery: "argv",
+              settingsDelivery: "argv",
             },
           },
         },
       });
       expect(capturedOptions).toMatchObject({
         promptSuggestions: !predicts,
-        mcpServersDelivery: "initialize",
-        settingsDelivery: "initialize",
+        mcpServersDelivery: "argv",
+        settingsDelivery: "argv",
       });
     },
   );
@@ -2011,6 +1997,17 @@ describe("createSession options merging", () => {
         });
         expect(entryMetas(set)).toEqual(neutralExpected);
       });
+
+      // v0.114.0 (#1729) advertises sessionRead at top level to every client;
+      // the client-neutral reasoningEfforts stays a top-level sibling of it.
+      it("advertises reasoningEfforts next to the top-level sessionRead", async () => {
+        const response = await agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
+        });
+        expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
+        expect(response._meta?.sessionRead).toEqual({ supported: true });
+      });
     });
 
     it("sets the configOptions of a session/fork on the fork, without an update", async () => {
@@ -2102,6 +2099,25 @@ describe("createSession options merging", () => {
       expect(closeSpy).toHaveBeenCalled();
     });
 
+    it.each([
+      ["session/new", () => agent.newSession({ cwd: process.cwd(), mcpServers: [] })],
+      ["session/options", () => agent.sessionOptions({ cwd: process.cwd() })],
+    ])("refuses %s when Claude Code skipped a settings file", async (_method, request) => {
+      settingsErrors = [
+        { file: "/home/u/.claude/settings.json", path: "", message: "Invalid or malformed JSON" },
+      ];
+      await expect(request()).rejects.toMatchObject({
+        code: RequestError.internalError().code,
+        message:
+          "Internal error: Claude Code skipped the invalid settings file /home/u/.claude/settings.json " +
+          "(Invalid or malformed JSON), so its permission rules, sandbox settings and hooks would not apply. " +
+          "Fix the file and start the session again.",
+        data: { settingsErrors },
+      });
+      expect(closeSpy).toHaveBeenCalledOnce();
+      expect(Object.keys(agent.sessions)).toEqual([]);
+    });
+
     it("starts a session without the MCP servers that Claude Code refuses", async () => {
       mcpServersRefusal = sideloadRefusal();
 
@@ -2152,6 +2168,24 @@ describe("createSession options merging", () => {
       await expect(agent.newSession({ cwd: process.cwd(), mcpServers: [] })).rejects.toBe(
         initError,
       );
+    });
+
+    it("names CLAUDE_CODE_EXECUTABLE when its Claude Code is too old for stdin", async () => {
+      vi.stubEnv("CLAUDE_CODE_EXECUTABLE", "/opt/claude");
+      onTestFinished(() => {
+        vi.unstubAllEnvs();
+      });
+      // What Claude Code 2.1.326 exits with.
+      initError = new Error(
+        "Claude Code process exited with code 1. stderr: error: unknown option '--initialize-fields=settings'",
+      );
+      await expect(agent.newSession({ cwd: process.cwd(), mcpServers: [] })).rejects.toMatchObject({
+        code: RequestError.internalError().code,
+        message: expect.stringContaining(
+          "The Claude Code that CLAUDE_CODE_EXECUTABLE names (/opt/claude) is too old",
+        ),
+        data: { details: initError.message },
+      });
     });
 
     it("disposes the settings of a session whose options the SDK refuses", async () => {
@@ -2207,56 +2241,69 @@ describe("createSession options merging", () => {
       expect(typeof capturedOptions!.onElicitation).toBe("function");
     });
 
-    it("starts MCP OAuth as an ACP URL elicitation and completes it after reconnect", async () => {
-      let statusCall = 0;
-      mcpServerStatusResult = async () =>
-        statusCall++ === 0
-          ? [{ name: "linear", status: "needs-auth" }]
-          : [{ name: "linear", status: "connected" }];
-      const authenticate = vi.fn(async () => ({
-        authUrl: "https://example.com/oauth/authorize",
-        requiresUserAction: true,
-        callbackExpected: true,
-      }));
-      mcpAuthenticateImpl = authenticate;
-      const createElicitation = vi.fn(async (_request: CreateElicitationRequest) => ({
-        action: "accept" as const,
-      }));
-      const completeElicitation = vi.fn(async () => {});
-      Object.assign((agent as unknown as { client: object }).client, {
-        createElicitation,
-        completeElicitation,
-      });
+    it.each([
+      ["needs authentication", ["needs-auth"]],
+      // Claude Code still connects it when a warm `session/new` returns.
+      ["is still connecting", ["pending", "needs-auth"]],
+    ])(
+      "starts MCP OAuth as an ACP URL elicitation for a server that %s and completes it after reconnect",
+      async (_, before) => {
+        let statusCall = 0;
+        mcpServerStatusResult = async () => [
+          { name: "linear", status: before[statusCall++] ?? "connected" },
+        ];
+        const authenticate = vi.fn(async () => ({
+          authUrl: "https://example.com/oauth/authorize",
+          requiresUserAction: true,
+          callbackExpected: true,
+        }));
+        mcpAuthenticateImpl = authenticate;
+        const createElicitation = vi.fn(async (_request: CreateElicitationRequest) => ({
+          action: "accept" as const,
+        }));
+        const completeElicitation = vi.fn(async () => {});
+        Object.assign((agent as unknown as { client: object }).client, {
+          createElicitation,
+          completeElicitation,
+        });
 
-      await agent.initialize({
-        protocolVersion: 1,
-        clientCapabilities: { elicitation: { url: {} } },
-      });
-      const { sessionId } = await agent.newSession({
-        cwd: process.cwd(),
-        mcpServers: [
-          { name: "linear", type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
-        ],
-      });
+        await agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: { elicitation: { url: {} } },
+        });
+        const { sessionId } = await agent.newSession({
+          cwd: process.cwd(),
+          mcpServers: [
+            { name: "linear", type: "http", url: "https://mcp.linear.app/mcp", headers: [] },
+          ],
+        });
+        // A `pending` read waits one status poll (1 s) before it reads again.
+        vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+        onTestFinished(() => {
+          vi.useRealTimers();
+        });
+        await vi.waitFor(() => expect(statusCall).toBeGreaterThan(0));
+        await vi.advanceTimersByTimeAsync(1_000);
 
-      await vi.waitFor(() => expect(completeElicitation).toHaveBeenCalledOnce());
+        await vi.waitFor(() => expect(completeElicitation).toHaveBeenCalledOnce());
 
-      expect(authenticate).toHaveBeenCalledWith("linear");
-      expect(createElicitation).toHaveBeenCalledOnce();
-      const request = createElicitation.mock.calls[0]![0];
-      expect(request.mode).toBe("url");
-      if (request.mode !== "url") throw new Error("Expected a URL elicitation");
-      expect(request).toMatchObject({
-        mode: "url",
-        sessionId,
-        message: "Authenticate with MCP server linear",
-        url: "https://example.com/oauth/authorize",
-        elicitationId: expect.stringMatching(/^mcp-oauth-/),
-      });
-      expect(completeElicitation).toHaveBeenCalledWith({
-        elicitationId: request.elicitationId,
-      });
-    });
+        expect(authenticate).toHaveBeenCalledWith("linear");
+        expect(createElicitation).toHaveBeenCalledOnce();
+        const request = createElicitation.mock.calls[0]![0];
+        expect(request.mode).toBe("url");
+        if (request.mode !== "url") throw new Error("Expected a URL elicitation");
+        expect(request).toMatchObject({
+          mode: "url",
+          sessionId,
+          message: "Authenticate with MCP server linear",
+          url: "https://example.com/oauth/authorize",
+          elicitationId: expect.stringMatching(/^mcp-oauth-/),
+        });
+        expect(completeElicitation).toHaveBeenCalledWith({
+          elicitationId: request.elicitationId,
+        });
+      },
+    );
 
     it("still merges user-provided disallowedTools when AskUserQuestion is enabled", async () => {
       await agent.initialize({
@@ -3337,6 +3384,30 @@ describe("createSession options merging", () => {
             },
           },
         ]);
+      });
+
+      // v0.114.0 (#1729) renders a stored session for `_session/read` as a
+      // detached replay. The end event is for a load only: a read gets neither form.
+      it("sends no neutral end event at the end of the detached replay of a session read", async () => {
+        const updates: SessionNotification[] = [];
+        const published: SessionNotification[] = [];
+        const readAgent = await endAgent(updates, undefined, NEUTRAL_END_CLIENT);
+        let ended = false;
+        await (readAgent as any).replaySessionHistory("replay-probe", undefined, undefined, {
+          messages: [userMessage("u1", "first")],
+          transcript: `${process.cwd()}/no-such-replay-probe.jsonl`,
+          publish: async (notification: SessionNotification) => {
+            published.push(notification);
+          },
+          endHistory: () => {
+            ended = true;
+          },
+          signal: new AbortController().signal,
+        });
+
+        expect(ended).toBe(true);
+        expect(published.map(({ update }) => update.sessionUpdate)).toEqual(["user_message_chunk"]);
+        expect(updates).toEqual([]);
       });
 
       it("echoes the load's id after the replay of a session that is already live", async () => {
