@@ -44,6 +44,10 @@ describe("downstream patch ledger", () => {
       "neutral-load-replay-end",
       "neutral-prompt-suggestions",
       "neutral-session-rewind",
+      "notice-meta",
+      "neutral-session-failure-rate-limit",
+      "neutral-reasoning-efforts",
+      "v1-workflow-progress",
     ]);
     for (const patch of ledger.patches) {
       expect(patch.commit).toMatch(/^[0-9a-f]{40}$/);
