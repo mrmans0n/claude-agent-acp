@@ -1973,6 +1973,41 @@ describe("createSession options merging", () => {
           "claude-haiku-4-5": undefined,
         });
       });
+
+      it("names each model's efforts in the client-neutral form to a client that opts in", async () => {
+        const initialized = await agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
+        });
+        expect(initialized._meta?.reasoningEfforts).toEqual({ version: 1 });
+        const neutral = (values: string[], recommended: string) => ({
+          reasoningEfforts: { version: 1, values, recommended },
+        });
+        const neutralExpected = {
+          "claude-sonnet-4-6": neutral(["low", "medium", "high"], "medium"),
+          "claude-haiku-4-5": neutral(["low", "medium"], "medium"),
+        };
+
+        const created = await agent.newSession({ cwd, mcpServers: [] });
+        expect(entryMetas(created)).toEqual(neutralExpected);
+        const set = await agent.setSessionConfigOption({
+          sessionId: created.sessionId,
+          configId: "model",
+          value: "claude-haiku-4-5",
+        });
+        expect(entryMetas(set)).toEqual(neutralExpected);
+      });
+
+      // v0.114.0 (#1729) advertises sessionRead at top level to every client;
+      // the client-neutral reasoningEfforts stays a top-level sibling of it.
+      it("advertises reasoningEfforts next to the top-level sessionRead", async () => {
+        const response = await agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
+        });
+        expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
+        expect(response._meta?.sessionRead).toEqual({ supported: true });
+      });
     });
 
     it("sets the configOptions of a session/fork on the fork, without an update", async () => {
