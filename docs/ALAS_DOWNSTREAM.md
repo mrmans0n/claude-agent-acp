@@ -71,15 +71,14 @@ same payloads under top-level `_meta.sessionIndex`, so Alas keeps the tool call
 and subagent formats of a non-AIR client. AIR clients follow only their AIR
 capability, and clients that do not opt in see no change.
 
-The settle-at-result patch answers `session/prompt` at the turn's result for a
-client that sends `clientCapabilities._meta.settleAtResult: true`. Upstream
-holds the response of a turn that started background subagents until they end
-and the model has written its follow-up (upstream PR #870), for clients that
-stop reading updates at the response. Alas keeps reading, so the hold only kept
-its turns open for as long as the subagents ran, sometimes hours. The
-subagents' output, permission requests and the follow-up still reach the
-client, outside the turn. It is advertised as `_meta.settleAtResult` only to
-clients that opt in, so other clients see no change.
+The settle-at-result patch is dropped. It answered `session/prompt` at the
+turn's result for a client that sent `clientCapabilities._meta.settleAtResult:
+true`, and advertised `_meta.settleAtResult` back. Upstream v0.108.1 (#1603)
+ends a turn at its result for every client in the RFD subagent form
+(`clientCapabilities.subagents`), which Alas declares, so the opt-in no longer
+changes anything for Alas. Alas stopped reading the advertisement and infers
+the behavior from the adapter version instead. The revert and the original
+commit are both retired in the ledger so later syncs replay neither.
 
 The subagent-cwd patch carries upstream PR #1496 ahead of its stable release.
 A client on the RFD subagent form (`clientCapabilities.subagents`, not AIR)
@@ -216,6 +215,38 @@ upstream serves to AIR only. It opts in with
 `_meta.sessionRewind: { "version": 1 }` back. Its session cursors then carry the `rewind`
 capability under the rules of the AIR form, and the request, response and refusal reasons
 are unchanged. Upstream has no equivalent.
+
+The notice-meta patch puts a notice's `_meta` on the `notice` update too. Upstream sends
+it only on the transcript line that a client without `session.notices` gets, so a client
+that presents notices could not tell which MCP server failed to start
+(`_meta.claudeCode { kind: "mcpServerStatus", server | servers, status }`) or what an
+informational notice was (`kind: "informational"`, `level`) without parsing its text. Alas
+uses it to mark its built-in MCP server as refused by a managed `disableSideloadFlags`.
+Each server that policy keeps out is unserved with `reason: "sideload_flags_disabled"`,
+Claude Code's startup failure reason, and the metadata carries it, so a client can tell
+a refusal that no transport gets past from a server that failed to start. No opt-in:
+`_meta` is open to every client, and the text is unchanged.
+
+The neutral-session-failure-rate-limit patch adds `rateLimit` to the client-neutral
+`_meta.sessionFailure` record of a failure that the turn's `rate_limit` error caused: the
+turn's latest `rate_limit_event` info (`status`, `resetsAt`, `rateLimitType`, …), which
+upstream #1610 puts only on the JSON-RPC error data that a client of the typed lane never
+gets. Alas uses it to show when a rate-limited account can run again. The AIR form is
+unchanged.
+
+The neutral-reasoning-efforts patch names each model's effort levels to a client that is
+not AIR. It opts in with `clientCapabilities._meta.reasoningEfforts: { "version": 1 }`
+under ACP v1, gets `_meta.reasoningEfforts: { "version": 1 }` back, and each `model`
+option entry carries `_meta.reasoningEfforts { version: 1, values, recommended }`, from the
+same levels as the AIR `reasoningEfforts` key that upstream #1692 sends to AIR clients only.
+An AIR client keeps the AIR form, and clients that do not opt in see no change.
+
+The v1-workflow-progress patch sends a workflow's phases and agents to a v1 client with
+async tasks. Upstream #1552 parses `workflow_progress` from a workflow's `task_progress`
+and lists it on the tool call for ACP v2 clients only; the v1 path dropped it. The
+workflow's `async_task_progress` now carries `workflow { phases, agents }`, the same
+parsed list, whenever it differs from the last one sent. Alas lists it under the
+workflow's background task. Clients without async tasks see no change.
 
 For each target release, `scripts/audit-downstream-patches.mjs` classifies every
 patch:
