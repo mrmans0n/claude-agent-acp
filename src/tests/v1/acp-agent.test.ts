@@ -13112,6 +13112,75 @@ describe("stop reason propagation", () => {
       expect(JSON.stringify(updates)).not.toContain("could not complete");
     });
 
+    // #1610 puts the rate limit on the JSON-RPC error data, which a client
+    // of the typed lane never gets; the record carries it instead.
+    it("carries the turn's rate limit on a rate-limit failure", async () => {
+      const { agent } = await neutralAgent();
+      const rateLimit = { status: "rejected", resetsAt: 1700000000, rateLimitType: "five_hour" };
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: rateLimit,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("rate_limit", "Rate limited."),
+        failedResult("Rate limited."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect(response.stopReason).toBe("end_turn");
+      expect(neutralFromMeta(response._meta)).toMatchObject({ kind: "rate_limited", rateLimit });
+    });
+
+    // The record carries the rate_limit_event info as Claude Code reports it,
+    // the overage fields included, not only its status and reset time.
+    it("carries the whole rate limit info, overage fields included", async () => {
+      const { agent } = await neutralAgent();
+      const rateLimit = {
+        status: "rejected",
+        resetsAt: 1700000000,
+        rateLimitType: "seven_day",
+        utilization: 1,
+        overageStatus: "rejected",
+        overageResetsAt: 1700003600,
+        isUsingOverage: false,
+      };
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: rateLimit,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("rate_limit", "Rate limited."),
+        failedResult("Rate limited."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect((neutralFromMeta(response._meta) as any)?.rateLimit).toEqual(rateLimit);
+    });
+
+    it("sends no rate limit on a failure that is not one", async () => {
+      const { agent } = await neutralAgent();
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: { status: "allowed_warning", resetsAt: 1700000000 },
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("server_error", "Claude could not complete the request."),
+        failedResult("Claude could not complete the request."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect(neutralFromMeta(response._meta)).not.toHaveProperty("rateLimit");
+    });
+
     it("takes a later integer version of the opt-in and answers with version 1", async () => {
       const { agent, initialized } = await neutralAgent({
         _meta: { sessionFailure: { version: 2 } },
