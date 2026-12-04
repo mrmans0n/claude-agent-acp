@@ -46,6 +46,13 @@ import {
   NEUTRAL_FORK_POINT_KEY,
   neutralForkPointCapability,
 } from "../fork-session.js";
+import {
+  parseProviderModelsRequest,
+  PROVIDER_MODELS_METHOD,
+  providerModels,
+  type ProviderModelsRequest,
+  type ProviderModelsResponse,
+} from "../known-models.js";
 import { supportsMcpOAuth } from "../mcp-oauth.js";
 import {
   McpOverAcp,
@@ -71,7 +78,11 @@ import {
 import { mergeEffortSettings } from "../session-effort.js";
 import { configuredSettings, resolveThinkingConfig } from "../session-env.js";
 import { resolveInitialPermissionMode, startModeUnderPolicy } from "../session-mode.js";
-import { SESSION_READ_CAPABILITY, SESSION_READ_METHOD, SessionReads } from "../session-read.js";
+import {
+  SESSION_READ_METHOD,
+  SESSION_READ_SUBAGENTS_CAPABILITY,
+  SessionReads,
+} from "../session-read.js";
 import { cutAtRewindPoint, prepareRewoundResume } from "../session-rewind.js";
 import { sanitizeTitle } from "../session-titles.js";
 import { renameSession } from "../session-index/rename.js";
@@ -147,6 +158,11 @@ export function v2AgentApp(
       .onRequest(v2.methods.agent.providers.set, ({ params }) => agent.auth.setProvider(params))
       .onRequest(v2.methods.agent.providers.disable, ({ params }) =>
         agent.auth.disableProvider(params),
+      )
+      .onRequest<ProviderModelsRequest, ProviderModelsResponse>(
+        PROVIDER_MODELS_METHOD,
+        parseProviderModelsRequest,
+        ({ params }) => providerModels(params, logger ?? console),
       )
       .onRequest(v2.methods.agent.session.new, ({ params }) => agent.newSession(params))
       .onRequest(v2.methods.agent.session.resume, ({ params }) => agent.resumeSession(params))
@@ -402,7 +418,7 @@ class V2Agent implements AgentHandle, SessionConnection {
       ? { ...airMeta, [NEUTRAL_FORK_POINT_KEY]: neutralForkPointCapability() }
       : airMeta;
     return {
-      _meta: { ...meta, sessionRead: SESSION_READ_CAPABILITY },
+      _meta: { ...meta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY },
       protocolVersion: v2.PROTOCOL_VERSION,
       info: { name: packageJson.name, title: "Claude Agent", version: packageJson.version },
       capabilities: {
@@ -429,7 +445,9 @@ class V2Agent implements AgentHandle, SessionConnection {
       signal,
       isOpen: (sessionId) =>
         this.sessions.has(sessionId) || this.stopped.has(sessionId) || this.starting.has(sessionId),
-      replay: (sessionId, cwd) => renderSessionRead(sessionId, cwd, this.logger, capabilities),
+      subagents: true,
+      replay: (sessionId, cwd, observeStorage, scope) =>
+        renderSessionRead(sessionId, cwd, this.logger, capabilities, observeStorage, scope),
       send: (frame) =>
         this.ctx.notify(v2.methods.client.session.update, frame as v2.UpdateSessionNotification),
     });

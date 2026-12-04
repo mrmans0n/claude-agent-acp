@@ -242,7 +242,11 @@ import {
   promptGetsCursor,
   withRewindCapability,
 } from "../session-cursors.js";
-import { SESSION_READ_CAPABILITY, SESSION_READ_METHOD } from "../session-read.js";
+import {
+  SESSION_READ_CAPABILITY,
+  SESSION_READ_METHOD,
+  SESSION_READ_SUBAGENTS_CAPABILITY,
+} from "../session-read.js";
 import {
   cutAtRewindPoint,
   loadRewindableHistory,
@@ -464,6 +468,14 @@ import {
   validatedGatewayAuthRequest,
   withListedModels,
 } from "../providers.js";
+import {
+  AIR_KNOWN_MODELS_CAPABILITY,
+  parseProviderModelsRequest,
+  PROVIDER_MODELS_METHOD,
+  providerModels,
+  type ProviderModelsRequest,
+  type ProviderModelsResponse,
+} from "../known-models.js";
 import {
   EFFORT_CONFIG_ID,
   effortFlagSettings,
@@ -2099,7 +2111,10 @@ export class ClaudeAcpAgent {
       // so clients know they may inject a follow-up into a running turn.
       _meta: this.sessionIndex.withNeutralCapabilities(
         asyncTaskCapabilityMeta(this.clientCapabilities, {
-          sessionRead: SESSION_READ_CAPABILITY,
+          // The status and child reads need native subagent sessions.
+          sessionRead: subagentForm(this.clientCapabilities)
+            ? SESSION_READ_SUBAGENTS_CAPABILITY
+            : SESSION_READ_CAPABILITY,
           ...goalMeta(
             this.clientCapabilities,
             {
@@ -2117,6 +2132,7 @@ export class ClaudeAcpAgent {
                   AIR_DIFF_PATCH_CAPABILITY,
                   AIR_PLAN_FILE_CAPABILITY,
                   AIR_BACKGROUND_SUBAGENTS_CAPABILITY,
+                  AIR_KNOWN_MODELS_CAPABILITY,
                   ...this.sessionIndex.capabilities(),
                   ...(clientSupportsAirCapability(
                     request.clientCapabilities,
@@ -2500,6 +2516,7 @@ export class ClaudeAcpAgent {
     return this.sessionReads.read(params, {
       capabilities: this.clientCapabilities,
       airClient: this.toolCallCapabilities.air.client,
+      subagentForm: subagentForm(this.clientCapabilities),
       signal,
       isOpen: (sessionId) => Object.hasOwn(this.sessions, sessionId),
       assertRoot: (sessionId) => this.assertNoChildSession(sessionId, "read"),
@@ -2642,6 +2659,14 @@ export class ClaudeAcpAgent {
         this.markSessionForSignOutRespawn(sessionId, session, { endQuery: false });
       }
     }
+  }
+
+  /**
+   * `_providers/models`: the models that Claude Code knows (see
+   * `known-models.ts`). It needs no session, and it changes no provider.
+   */
+  providerModels(params: ProviderModelsRequest): Promise<ProviderModelsResponse> {
+    return providerModels(params, this.logger);
   }
 
   async unstable_listProviders(_params: ListProvidersRequest): Promise<ListProvidersResponse> {
@@ -8766,14 +8791,24 @@ export class ClaudeAcpAgent {
     // no model to the list, and each child's model is its id until the load
     // response refines it (see `publishCurrentSubagentStates`).
     const replayModels = pending ? undefined : this.subagentModels(sessionId);
-    const readSubagentHistory = () =>
+    const readSubagentHistory = async () =>
       detached
-        ? subagentHistory(sessionId, { strict: true, transcript: detached.transcript })
+        ? (detached.child?.history ??
+          detached.subagentStatus?.history ??
+          subagentHistory(sessionId, { strict: true, transcript: detached.transcript }))
         : subagentHistory(sessionId);
-    const readChildMessages = (agentId: string, history: SubagentHistory, launchId: string) =>
-      detached
-        ? readSubagentMessagesOrFail(sessionId, agentId, history, launchId)
-        : readSubagentMessages(sessionId, agentId, history, this.logger);
+    const readChildMessages = async (
+      agentId: string,
+      history: SubagentHistory,
+      launchId: string,
+    ): Promise<SessionMessage[]> => {
+      if (!detached) return readSubagentMessages(sessionId, agentId, history, this.logger);
+      // A child read leaves out the transcripts of the other children.
+      if (detached.child && !detached.child.expand(agentId)) return [];
+      const read = await readSubagentMessagesOrFail(sessionId, agentId, history, launchId);
+      detached.child?.read(agentId, read);
+      return read;
+    };
 
     // Registers the Agent and Task launches of `list`, and the terminal state
     // of each launch from its tool_result.
@@ -9175,6 +9210,19 @@ export class ClaudeAcpAgent {
           const agentId = subagents.agents.get(toolUseId)?.agentId;
           if (!agentId || replayedSubagents.has(agentId)) continue;
           replayedSubagents.add(agentId);
+          if (detached?.subagentStatus) {
+            // A status read: the child's launches only (see `SubagentStatus.launches`).
+            const launches = detached.subagentStatus.launches(agentId, toolUseId);
+            registerLaunches(launches.messages);
+            for (const notification of launches.notifications) {
+              await restoreTaskNotification(notification);
+            }
+            // The launch calls announce the nested children, as in a child's history.
+            for (const launch of launches.messages) {
+              if (launch.type === "assistant") await replayMessage(launch);
+            }
+            continue;
+          }
           const childMessages = await readChildMessages(agentId, subagents, toolUseId);
           registerLaunches(childMessages);
           airReplay?.scan(childMessages, agentId);
@@ -9187,9 +9235,14 @@ export class ClaudeAcpAgent {
         for (const toolUseId of subagentLaunchIds(content)) {
           const launched = rfdReplay.childOfLaunch(toolUseId);
           if (!launched || launched.announced) continue;
+          if (detached?.subagentStatus) {
+            await rfdReplay.announceStatus(launched, detached.subagentStatus);
+            continue;
+          }
           const childMessages = await readChildMessages(launched.sessionId, rfdHistory, toolUseId);
           await rfdReplay.announce(launched);
           rfdReplay.scan(childMessages, launched.sessionId);
+          await rfdReplay.childReplaying(launched, childMessages);
           for (const childMessage of childMessages) await replayMessage(childMessage, launched);
           await rfdReplay.childReplayed(launched, childMessages);
         }
@@ -9219,7 +9272,13 @@ export class ClaudeAcpAgent {
     }
     detached?.endHistory();
     if (rfdReplay && !pending?.stopped) {
-      await rfdReplay.finish(clientSupportsNotices(this.clientCapabilities), sessionId);
+      detached?.subagentStatus?.report(rfdReplay.statusEntries(detached.subagentStatus, sessionId));
+      // A status read reports the ends in its status update, outside the cursor.
+      await rfdReplay.finish(
+        clientSupportsNotices(this.clientCapabilities),
+        sessionId,
+        !detached?.subagentStatus,
+      );
       if (!detached) this.replayedSubagents.set(sessionId, rfdReplay);
     }
 
@@ -9231,11 +9290,24 @@ export class ClaudeAcpAgent {
         }
       }
       if (!detached && childModels.size > 0) this.replayedChildModels.set(sessionId, childModels);
+      const status = detached?.subagentStatus;
+      status?.report(
+        [...replayChildren]
+          .filter(([, child]) => child.announced)
+          .map(([launchId, child]) =>
+            status.airEntry(
+              launchId,
+              child,
+              child.parentToolUseId && replayChildren.get(child.parentToolUseId)?.sessionId,
+            ),
+          ),
+      );
       // Claude history persists sidechain messages and Agent/Task tool uses,
       // but not task_started/task_updated lifecycle frames. Recover terminal
       // state from the launch tool_result. Missing results and malformed or
       // orphan lineage use the draft protocol's deterministic disconnected state.
-      for (const child of [...replayChildren.values()].reverse()) {
+      // A status read reports the states in its status update, outside the cursor.
+      for (const child of status ? [] : [...replayChildren.values()].reverse()) {
         if (!child.announced) continue;
         const parentSessionId = child.parentToolUseId
           ? (replayChildren.get(child.parentToolUseId)?.sessionId ?? sessionId)
@@ -12314,6 +12386,11 @@ export function v1AgentApp(
     .onRequest(methods.agent.providers.list, (ctx) => agent.unstable_listProviders(ctx.params))
     .onRequest(methods.agent.providers.set, (ctx) => agent.unstable_setProvider(ctx.params))
     .onRequest(methods.agent.providers.disable, (ctx) => agent.unstable_disableProvider(ctx.params))
+    .onRequest<ProviderModelsRequest, ProviderModelsResponse>(
+      PROVIDER_MODELS_METHOD,
+      { parse: parseProviderModelsRequest },
+      (ctx) => agent.providerModels(ctx.params),
+    )
     .onRequest(methods.agent.logout, (ctx) => agent.logout(ctx.params))
     .onRequest(methods.agent.auth.status, () => agent.authStatusResponse())
     .onRequest<SessionRewindRequest, SessionRewindResponse>(

@@ -44,8 +44,10 @@ import { encodeProjectPath } from "../../session-index/project-dirs.js";
 import { writeCustomTitleSidecar } from "../../session-index/service.js";
 import { customTitleSidecarPath } from "../../session-index/transcript-scan.js";
 import {
+  catalogRows,
   claudeCodeMcpRequest,
   cliSettingsReport,
+  parallelToolCallRecords,
   runMcpToolHooks,
   setModelRefusal,
   startupFailure,
@@ -626,8 +628,13 @@ describe("ACP protocol routing", () => {
     });
 
     expect(response._meta?.forkPoint).toEqual({ version: 1, boundary: "message" });
-    // v0.114.0 (#1729): the v2 initialize response always holds sessionRead.
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    // v0.115.0 (#1754): the v2 initialize response always holds the subagents
+    // form of sessionRead, next to the neutral fork point.
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   it("serves the client-neutral fork point on session/fork to a v2 client that opts in", async () => {
@@ -777,9 +784,46 @@ describe("ACP protocol routing", () => {
     // The core lists only the AIR extensions that v2 does not cover (see
     // "ACP v2" in docs/air-extensions.md).
     const air = (response._meta as any)?.jetbrains?.air;
-    expect(air.capabilities).toEqual(["agentFileChangeReport", "recommendedValue"]);
+    expect(air.capabilities).toEqual(["agentFileChangeReport", "recommendedValue", "knownModels"]);
     expect(air.capabilities).not.toContain("asyncTasks");
     expect(air).not.toHaveProperty("goal");
+  });
+
+  it("answers _providers/models without a session from a probe of Claude Code", async () => {
+    sdk.initializationResult = async () => ({ models: catalogRows(sdk.queryOptions.at(-1)!) });
+    const { app, authUpdate } = v2Client();
+    const { answer, invalid } = await app.connectWith(connectRouter(), async (agent) => {
+      await initializeV2(agent, {
+        _meta: { jetbrains: { air: { version: 1, capabilities: [] } } },
+      });
+      await authUpdate(1);
+      const answer = await agent.request("_providers/models", {
+        candidateModels: ["anthropic/claude-opus-5.5", "anthropic/claude-opus-4.8", "gpt-6"],
+        apiType: "anthropic",
+      });
+      const invalid = await agent.request("_providers/models", { candidateModels: "gpt-6" }).then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      return { answer, invalid };
+    });
+
+    expect(answer).toEqual({
+      knownModels: [
+        { id: "claude-opus-5-5", name: "Opus 5.5" },
+        { id: "claude-fable-5-2", name: "Fable 5.2" },
+        { id: "claude-sonnet-5-5", name: "Sonnet 5.5" },
+        { id: "claude-haiku-5-5", name: "Haiku 5.5" },
+        // No built-in model has the name of Opus 4.8, so the candidate is a known model itself.
+        { id: "anthropic/claude-opus-4.8", name: "Opus 4.8" },
+      ],
+      knownCandidates: [
+        { id: "anthropic/claude-opus-5.5", knownId: "claude-opus-5-5" },
+        { id: "anthropic/claude-opus-4.8", knownId: "anthropic/claude-opus-4.8" },
+      ],
+    });
+    expect(invalid).toMatchObject({ code: -32602 });
+    expect(sdk.queryOptions.at(-1)).toMatchObject({ settingSources: [], persistSession: false });
   });
 
   it("does not advertise the provider-neutral async tasks extension to a v2 client", async () => {
@@ -1476,7 +1520,11 @@ describe("ACP v2 sessions", () => {
 
       await client.app.connectWith(stream, async (agent) => {
         const initialized = await initializeV2(agent);
-        expect(initialized._meta?.sessionRead).toEqual({ supported: true });
+        expect(initialized._meta?.sessionRead).toEqual({
+          supported: true,
+          subagents: {},
+          filters: { subagents: {} },
+        });
         const { cursorId } = await read(agent, sessionId, { type: "start" });
         expect(cursorId).toEqual(expect.any(String));
         expect(client.sessionUpdates.slice(-5)).toMatchObject([
@@ -1516,6 +1564,27 @@ describe("ACP v2 sessions", () => {
         await expect(
           agent.request(v2.methods.agent.session.status, { sessionId: childId }),
         ).rejects.toMatchObject({ code: -32002 });
+
+        // The custom `_subagent_status` variant reaches the client through the v2 SDK.
+        client.sessionUpdates.length = 0;
+        await agent.request("_session/read", {
+          sessionId,
+          replayFrom: { type: "start" },
+          filters: { subagents: "status" },
+        });
+        expect(client.sessionUpdates).toContainEqual({
+          sessionId,
+          update: {
+            sessionUpdate: "_subagent_status",
+            subagents: [
+              expect.objectContaining({
+                sessionId: childId,
+                agentType: "Explore",
+                size: expect.any(Number),
+              }),
+            ],
+          },
+        });
 
         child.push(
           transcriptRecord(sessionId, randomUUID(), childReply, {
@@ -1597,6 +1666,53 @@ describe("ACP v2 sessions", () => {
       });
     });
 
+    it.each(["results", "third call", "streamed call"] as const)(
+      "keeps a cursor valid while the results of parallel tool calls of a child arrive: %s",
+      async (variant) => {
+        const sessionId = randomUUID();
+        const childId = "abc123";
+        const prompt = randomUUID();
+        const root = [
+          transcriptRecord(sessionId, prompt, null, { role: "user", content: "Explore it" }),
+          transcriptRecord(sessionId, randomUUID(), prompt, {
+            id: "msg_launch",
+            role: "assistant",
+            content: [
+              {
+                type: "tool_use",
+                id: "toolu_agent",
+                name: "Agent",
+                input: { prompt: "Read the files", description: "Explore" },
+              },
+            ],
+          }),
+        ];
+        const records = parallelToolCallRecords(variant).map((record) => ({
+          sessionId,
+          cwd,
+          ...record,
+        }));
+        const meta = { agentType: "Explore", toolUseId: "toolu_agent" };
+        // The prompt and the two tool_use records: the cursor comes after `p134`.
+        await writeSubagentHistory(sessionId, root, childId, meta, records.slice(0, 3));
+        const client = v2Client();
+        await client.app.connectWith(connectRouter(), async (agent) => {
+          await initializeV2(agent);
+          let { cursorId } = await read(agent, sessionId, { type: "start" });
+          for (let count = 4; count <= records.length; count++) {
+            await writeSubagentHistory(sessionId, root, childId, meta, records.slice(0, count));
+            ({ cursorId } = await read(agent, sessionId, { type: "cursor", cursorId: cursorId! }));
+          }
+          const completed = client.sessionUpdates.flatMap(({ update }) =>
+            update.sessionUpdate === "tool_call_update" && update.status === "completed"
+              ? [update.toolCallId]
+              : [],
+          );
+          expect(completed).toEqual(expect.arrayContaining(["toolu_1", "toolu_2"]));
+        });
+      },
+    );
+
     it("delivers the current title after replay without changing the saved cursor", async () => {
       const sessionId = randomUUID();
       const project = path.join(tempDir, "claude", "projects", "-project");
@@ -1627,12 +1743,17 @@ describe("ACP v2 sessions", () => {
         expect(cursorId).toEqual(expect.any(String));
         expect(client.sessionUpdates.slice(-2)).toEqual(titleUpdates("Original"));
         saved = { type: "cursor", cursorId: cursorId! };
-        for (const title of ["Renamed", "Renamed", null]) {
-          if (title === null) await rm(customTitleSidecarPath(transcript));
+        const expectTitle = async (title: string | null) => {
           client.sessionUpdates.length = 0;
           expect(await read(agent, sessionId, saved)).toEqual({ cursorId });
           expect(client.sessionUpdates).toEqual(titleUpdates(title));
-        }
+        };
+        await expectTitle("Renamed");
+        vi.mocked(getSessionMessages).mockClear();
+        await expectTitle("Renamed");
+        expect(getSessionMessages).not.toHaveBeenCalled();
+        await rm(customTitleSidecarPath(transcript));
+        await expectTitle(null);
       });
 
       const reconnect = v2Client();

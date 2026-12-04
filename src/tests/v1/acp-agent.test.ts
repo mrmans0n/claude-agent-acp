@@ -3695,7 +3695,17 @@ describe("usage-limit failure replay", () => {
 });
 
 describe("compacted session replay", () => {
-  it("replays the messages before the compaction, then the compaction", async () => {
+  it.each([
+    ["", transcriptCompactBoundary("b1", "a1")],
+    [
+      " (a parent that is not in the transcript)",
+      // Claude Code lists "missing" in `allUuids`, but does not write it.
+      transcriptCompactBoundary("b1", "missing", {
+        preservedSegment: { headUuid: "a1", anchorUuid: "s1", tailUuid: "a1" },
+        preservedMessages: { anchorUuid: "s1", uuids: ["a1"], allUuids: ["a1", "missing"] },
+      }),
+    ],
+  ])("replays the messages before the compaction, then the compaction%s", async (_, boundary) => {
     const configDir = await mkdtemp(path.join(os.tmpdir(), "claude-acp-compacted-replay-"));
     const originalConfigDir = process.env.CLAUDE_CONFIG_DIR;
     process.env.CLAUDE_CONFIG_DIR = configDir;
@@ -3706,7 +3716,7 @@ describe("compacted session replay", () => {
       await writeTranscript(path.join(configDir, "projects", "-tmp-proj"), sessionId, [
         transcriptUser("u1", "hi"),
         transcriptAssistant("a1", "Hello"),
-        transcriptCompactBoundary("b1", "a1"),
+        boundary,
         transcriptCompactSummary("s1"),
         transcriptUser("u2", "identify yourself"),
         transcriptAssistant("a2", "Claude"),
@@ -6305,22 +6315,28 @@ describe("permission request cancellation", () => {
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
   });
 
-  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-  // client-neutral permissionPresentation and questionCustomAnswer stays a top-level sibling of it.
-  it("advertises permissionPresentation and questionCustomAnswer next to the top-level sessionRead of a client that opts in", async () => {
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral permissionPresentation and
+  // questionCustomAnswer stays a top-level sibling of it.
+  it("advertises permissionPresentation and questionCustomAnswer next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
       clientCapabilities: {
+        subagents: {},
         _meta: { permissionPresentation: { version: 1 }, questionCustomAnswer: { version: 1 } },
       },
     });
 
     expect(response._meta?.permissionPresentation).toEqual({ version: 1 });
     expect(response._meta?.questionCustomAnswer).toEqual({ version: 1 });
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   it("sends a neutral permissionPresentation client one ExitPlanMode record with and without clear-context options", async () => {
@@ -13163,6 +13179,33 @@ describe("stop reason propagation", () => {
       expect((neutralFromMeta(response._meta) as any)?.rateLimit).toEqual(rateLimit);
     });
 
+    // The record carries the info of the turn's latest rate_limit_event, as the
+    // field's doc says, not the first one the turn saw.
+    it("carries the latest rate limit info of the turn", async () => {
+      const { agent } = await neutralAgent();
+      const latest = { status: "rejected", resetsAt: 1700007200, rateLimitType: "five_hour" };
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: { status: "allowed_warning", resetsAt: 1700000000 },
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        {
+          type: "rate_limit_event",
+          rate_limit_info: latest,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("rate_limit", "Rate limited."),
+        failedResult("Rate limited."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect((neutralFromMeta(response._meta) as any)?.rateLimit).toEqual(latest);
+    });
+
     it("sends no rate limit on a failure that is not one", async () => {
       const { agent } = await neutralAgent();
       injectSession(agent, [
@@ -14920,19 +14963,24 @@ describe("model refusal fallback handling", () => {
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
   });
 
-  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-  // client-neutral sessionFailure stays a top-level sibling of it.
-  it("advertises sessionFailure next to the top-level sessionRead of a client that opts in", async () => {
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral sessionFailure stays a top-level
+  // sibling of it.
+  it("advertises sessionFailure next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { sessionFailure: { version: 1 } } },
+      clientCapabilities: { subagents: {}, _meta: { sessionFailure: { version: 1 } } },
     });
 
     expect(response._meta?.sessionFailure).toEqual({ version: 1 });
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   it("publishes the model fallback as a neutral advisory without ACP notices", async () => {
@@ -15939,19 +15987,24 @@ describe("skill commands in available_commands_update", () => {
     expect(commands.find((c) => c.name === "mcp:review")?._meta).toBeUndefined();
   });
 
-  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-  // client-neutral commandPresentation stays a top-level sibling of it.
-  it("advertises commandPresentation next to the top-level sessionRead of a client that opts in", async () => {
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral commandPresentation stays a top-
+  // level sibling of it.
+  it("advertises commandPresentation next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { commandPresentation: { version: 1 } } },
+      clientCapabilities: { subagents: {}, _meta: { commandPresentation: { version: 1 } } },
     });
 
     expect(response._meta?.commandPresentation).toEqual({ version: 1 });
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
@@ -15994,19 +16047,24 @@ describe("skill commands in available_commands_update", () => {
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
   });
 
-  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-  // client-neutral loadReplayEnd stays a top-level sibling of it.
-  it("advertises loadReplayEnd next to the top-level sessionRead of a client that opts in", async () => {
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral loadReplayEnd stays a top-level
+  // sibling of it.
+  it("advertises loadReplayEnd next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { loadReplayEnd: { version: 1 } } },
+      clientCapabilities: { subagents: {}, _meta: { loadReplayEnd: { version: 1 } } },
     });
 
     expect(response._meta?.loadReplayEnd).toEqual({ version: 1 });
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   it("marks a skill in the client-neutral form for a client that opts in", async () => {
@@ -16626,6 +16684,7 @@ describe("logout", () => {
         "diffPatch",
         "planFile",
         "backgroundSubagents",
+        "knownModels",
       ],
       goal: { version: 1, controlMethod: GOAL_CONTROL_METHOD, actions: ["set", "clear"] },
     });
@@ -16731,19 +16790,24 @@ describe("logout", () => {
       expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
     });
 
-    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-    // client-neutral agentFileChangeReport stays a top-level sibling of it.
-    it("advertises agentFileChangeReport next to the top-level sessionRead of a client that opts in", async () => {
+    // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+    // subagents (the RFD form, as Alas does); the client-neutral agentFileChangeReport stays a top-
+    // level sibling of it.
+    it("advertises agentFileChangeReport next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
       }).initialize({
         protocolVersion: 1,
-        clientCapabilities: { _meta: { agentFileChangeReport: { version: 1 } } },
+        clientCapabilities: { subagents: {}, _meta: { agentFileChangeReport: { version: 1 } } },
       });
 
       expect(response._meta?.agentFileChangeReport).toEqual({ version: 1 });
-      expect(response._meta?.sessionRead).toEqual({ supported: true });
+      expect(response._meta?.sessionRead).toEqual({
+        supported: true,
+        subagents: {},
+        filters: { subagents: {} },
+      });
     });
 
     it("advertises it at top level to a client that opts in, with no AIR key", async () => {
@@ -16817,6 +16881,7 @@ describe("logout", () => {
         "diffPatch",
         "planFile",
         "backgroundSubagents",
+        "knownModels",
       ],
       goal: { version: 1, controlMethod: GOAL_CONTROL_METHOD, actions: ["set", "clear"] },
     });
@@ -17003,19 +17068,24 @@ describe("session/fork", () => {
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
   });
 
-  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-  // client-neutral promptSuggestions stays a top-level sibling of it.
-  it("advertises promptSuggestions next to the top-level sessionRead of a client that opts in", async () => {
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral promptSuggestions stays a top-level
+  // sibling of it.
+  it("advertises promptSuggestions next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { promptSuggestions: { version: 1 } } },
+      clientCapabilities: { subagents: {}, _meta: { promptSuggestions: { version: 1 } } },
     });
 
     expect(response._meta?.promptSuggestions).toEqual({ version: 1 });
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   it("gives a neutral promptSuggestions client only the prediction of the prompt that asked", async () => {
@@ -25420,15 +25490,16 @@ describe("terminal of a command in the background", () => {
     ]);
   });
 
-  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-  // client-neutral async-tasks stays a top-level sibling of it.
-  it("advertises async-tasks next to the top-level sessionRead of a client that opts in", async () => {
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral async-tasks stays a top-level
+  // sibling of it.
+  it("advertises async-tasks next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { "async-tasks": true } },
+      clientCapabilities: { subagents: {}, _meta: { "async-tasks": true } },
     });
 
     expect(response._meta?.["async-tasks"]).toEqual({
@@ -25436,7 +25507,11 @@ describe("terminal of a command in the background", () => {
       controlMethod: ASYNC_TASK_CONTROL_METHOD,
       actions: ["stop"],
     });
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   it("keeps a provider-neutral async-task client's terminal running without the AIR marker", async () => {
@@ -29493,19 +29568,24 @@ describe("turn steering (_session/steering)", () => {
    *   list keeps the v0.98 session index capabilities (`sessionBatchGet` included).
    *   The context usage opt-in is a sibling key and changes nothing under AIR's key.
    */
-  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-  // client-neutral contextUsage stays a top-level sibling of it.
-  it("advertises contextUsage next to the top-level sessionRead of a client that opts in", async () => {
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral contextUsage stays a top-level
+  // sibling of it.
+  it("advertises contextUsage next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { contextUsage: true } },
+      clientCapabilities: { subagents: {}, _meta: { contextUsage: true } },
     });
 
     expect(response._meta?.contextUsage).toEqual({ supported: true });
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   it("advertises context usage to an AIR client next to its unchanged AIR capabilities", async () => {
@@ -29625,15 +29705,16 @@ describe("turn steering (_session/steering)", () => {
     });
   });
 
-  // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-  // client-neutral goal stays a top-level sibling of it.
-  it("advertises goal next to the top-level sessionRead of a client that opts in", async () => {
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral goal stays a top-level sibling of
+  // it.
+  it("advertises goal next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { goal: {} } },
+      clientCapabilities: { subagents: {}, _meta: { goal: {} } },
     });
 
     expect(response._meta?.goal).toEqual({
@@ -29641,7 +29722,11 @@ describe("turn steering (_session/steering)", () => {
       controlMethod: GOAL_CONTROL_METHOD,
       actions: ["set", "clear"],
     });
-    expect(response._meta?.sessionRead).toEqual({ supported: true });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
   });
 
   // v0.112.0 (#1704): the AIR capability list that goalMeta() wraps now ends
@@ -33692,19 +33777,24 @@ describe("agent selection config option", () => {
       expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
     });
 
-    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-    // client-neutral recommendedConfigValue stays a top-level sibling of it.
-    it("advertises recommendedConfigValue next to the top-level sessionRead of a client that opts in", async () => {
+    // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+    // subagents (the RFD form, as Alas does); the client-neutral recommendedConfigValue stays a
+    // top-level sibling of it.
+    it("advertises recommendedConfigValue next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
       }).initialize({
         protocolVersion: 1,
-        clientCapabilities: { _meta: { recommendedConfigValue: { version: 1 } } },
+        clientCapabilities: { subagents: {}, _meta: { recommendedConfigValue: { version: 1 } } },
       });
 
       expect(response._meta?.recommendedConfigValue).toEqual({ version: 1 });
-      expect(response._meta?.sessionRead).toEqual({ supported: true });
+      expect(response._meta?.sessionRead).toEqual({
+        supported: true,
+        subagents: {},
+        filters: { subagents: {} },
+      });
     });
 
     it("keeps the neutral recommendation on the model option that a model switch rebuilds", async () => {

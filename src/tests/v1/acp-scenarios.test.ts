@@ -665,7 +665,7 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
             goal: expect.objectContaining({ version: 1 }),
           },
         },
-        sessionRead: { supported: true },
+        sessionRead: { supported: true, subagents: {}, filters: { subagents: {} } },
         steering: { supported: true },
       });
       const session = air("session-setup").find((record) => record.kind === "newSession")!
@@ -991,16 +991,21 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
         ._meta;
     const patch = (text: string) => ({ version: 1, format: "git_patch", text });
 
-    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-    // client-neutral diffPatch stays a top-level sibling of it.
-    it("advertises diffPatch next to the top-level sessionRead of a client that opts in", async () => {
+    // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+    // subagents (the RFD form, as Alas does); the client-neutral diffPatch stays a top-level
+    // sibling of it.
+    it("advertises diffPatch next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
       const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
         protocolVersion: 1,
-        clientCapabilities: { _meta: { diffPatch: { version: 1 } } },
+        clientCapabilities: { subagents: {}, _meta: { diffPatch: { version: 1 } } },
       });
 
       expect(response._meta?.diffPatch).toEqual({ version: 1, format: "git_patch" });
-      expect(response._meta?.sessionRead).toEqual({ supported: true });
+      expect(response._meta?.sessionRead).toEqual({
+        supported: true,
+        subagents: {},
+        filters: { subagents: {} },
+      });
     });
 
     // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
@@ -1259,16 +1264,21 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       ],
     };
 
-    // v0.114.0 (#1729) advertises sessionRead at top level to every client; the
-    // client-neutral planFile stays a top-level sibling of it.
-    it("advertises planFile next to the top-level sessionRead of a client that opts in", async () => {
+    // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+    // subagents (the RFD form, as Alas does); the client-neutral planFile stays a top-level sibling
+    // of it.
+    it("advertises planFile next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
       const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
         protocolVersion: 1,
-        clientCapabilities: { _meta: { planFile: { version: 1 } } },
+        clientCapabilities: { subagents: {}, _meta: { planFile: { version: 1 } } },
       });
 
       expect(response._meta?.planFile).toEqual({ version: 1 });
-      expect(response._meta?.sessionRead).toEqual({ supported: true });
+      expect(response._meta?.sessionRead).toEqual({
+        supported: true,
+        subagents: {},
+        filters: { subagents: {} },
+      });
     });
 
     // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
