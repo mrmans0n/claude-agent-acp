@@ -400,6 +400,7 @@ import {
   NEUTRAL_PERMISSION_PRESENTATION_KEY,
   NEUTRAL_QUESTION_CUSTOM_ANSWER_KEY,
   NEUTRAL_RECOMMENDED_CONFIG_VALUE_KEY,
+  NEUTRAL_REASONING_EFFORTS_KEY,
   NEUTRAL_COMMAND_PRESENTATION_KEY,
   NEUTRAL_LOAD_REPLAY_END_KEY,
   loadReplayEndRequestId,
@@ -2182,6 +2183,9 @@ export class ClaudeAcpAgent {
             : {}),
           ...(this.toolCallCapabilities.neutralRecommendedConfigValue
             ? { [NEUTRAL_RECOMMENDED_CONFIG_VALUE_KEY]: neutralPresentationCapability() }
+            : {}),
+          ...(this.toolCallCapabilities.neutralReasoningEfforts
+            ? { [NEUTRAL_REASONING_EFFORTS_KEY]: neutralPresentationCapability() }
             : {}),
           ...(this.toolCallCapabilities.neutralCommandPresentation
             ? { [NEUTRAL_COMMAND_PRESENTATION_KEY]: neutralPresentationCapability() }
@@ -10506,6 +10510,7 @@ export class ClaudeAcpAgent {
           useRecommendedValue,
           airClient: this.toolCallCapabilities.air.client,
           useNeutralRecommendedValue: this.toolCallCapabilities.neutralRecommendedConfigValue,
+          neutralReasoningEfforts: this.toolCallCapabilities.neutralReasoningEfforts,
         },
         {
           // Like Fast mode, the toggle hides on models without ultracode
@@ -11593,6 +11598,7 @@ export class ClaudeAcpAgent {
           useRecommendedValue,
           airClient: this.toolCallCapabilities.air.client,
           useNeutralRecommendedValue: this.toolCallCapabilities.neutralRecommendedConfigValue,
+          neutralReasoningEfforts: this.toolCallCapabilities.neutralReasoningEfforts,
         },
         ultracode,
       );
