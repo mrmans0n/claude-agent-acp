@@ -329,13 +329,13 @@ import {
 import { AdapterCommands } from "./adapter-commands.js";
 import {
   AGENT_FILE_CHANGE_REPORT_CAPABILITY,
+  agentFileChangeReportForm,
   agentFileChangeReportMeta,
   createNativeFileChangeReporter,
   type FileChangeReportTurnState,
   type FileChangeReportUnavailableReason,
   type NativeFileChangeReporter,
   recordSubagentFileEdits,
-  supportsAgentFileChangeReport,
 } from "../file-change-audit.js";
 import {
   ContextCompactionLifecycle,
@@ -392,9 +392,11 @@ import { ToolCallFieldTracker } from "../tool-calls/field-tracker.js";
 import { RetractedToolCalls } from "../tool-calls/retracted.js";
 import {
   ClientCapabilities as ToolCallClientCapabilities,
+  NEUTRAL_AGENT_FILE_CHANGE_REPORT_KEY,
   NEUTRAL_DIFF_PATCH_KEY,
   NEUTRAL_PLAN_FILE_KEY,
   NEUTRAL_SESSION_FAILURE_KEY,
+  neutralAgentFileChangeReportCapability,
   neutralDiffPatchCapability,
   neutralPlanFileCapability,
   neutralSessionFailureCapability,
@@ -2149,6 +2151,10 @@ export class ClaudeAcpAgent {
           // ACP v1 only (`sessionFailureForm`). The AIR capability list stays as it is.
           ...(this.sessionFailureForm === "neutral"
             ? { [NEUTRAL_SESSION_FAILURE_KEY]: neutralSessionFailureCapability() }
+            : {}),
+          // ACP v1 only (`agentFileChangeReportForm`). The AIR capability list stays as it is.
+          ...(agentFileChangeReportForm(this.clientCapabilities) === "neutral"
+            ? { [NEUTRAL_AGENT_FILE_CHANGE_REPORT_KEY]: neutralAgentFileChangeReportCapability() }
             : {}),
         }),
       ),
@@ -10928,8 +10934,10 @@ export class ClaudeAcpAgent {
       ...acpAdditionalDirectories,
     ];
 
-    const fileChangeReporter = supportsAgentFileChangeReport(this.clientCapabilities)
+    const fileChangeReportForm = agentFileChangeReportForm(this.clientCapabilities);
+    const fileChangeReporter = fileChangeReportForm
       ? createNativeFileChangeReporter({
+          form: fileChangeReportForm,
           cwd: params.cwd,
           additionalDirectories,
           publish: async (result) => {
@@ -10937,7 +10945,7 @@ export class ClaudeAcpAgent {
               sessionId,
               update: {
                 sessionUpdate: "session_info_update",
-                _meta: agentFileChangeReportMeta(result),
+                _meta: agentFileChangeReportMeta(result, fileChangeReportForm),
               },
             });
           },
