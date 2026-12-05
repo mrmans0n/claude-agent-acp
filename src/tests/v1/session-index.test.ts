@@ -292,6 +292,7 @@ describe("sessionIndex negotiation", () => {
     "diffPatch",
     "planFile",
     "backgroundSubagents",
+    "knownModels",
   ];
 
   it("is advertised with sessionArchive and sessionRename only to an AIR client that declares it", async () => {
@@ -331,6 +332,20 @@ describe("sessionIndex negotiation", () => {
     });
     expect(response._meta).toEqual({
       sessionRead: { supported: true },
+      steering: { supported: true },
+      sessionIndex: { version: 1, capabilities: indexCapabilities },
+    });
+  });
+
+  // v0.115.0 (#1754): a client that declares subagents (the RFD form, as Alas
+  // does) gets the subagents form of sessionRead, next to the neutral session index.
+  it("is advertised under top-level _meta.sessionIndex next to the subagents sessionRead of a client that declares subagents", async () => {
+    const response = await createAgent().agent.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { ...neutral(), subagents: {} },
+    });
+    expect(response._meta).toEqual({
+      sessionRead: { supported: true, subagents: {}, filters: { subagents: {} } },
       steering: { supported: true },
       sessionIndex: { version: 1, capabilities: indexCapabilities },
     });

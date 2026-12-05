@@ -1998,15 +1998,20 @@ describe("createSession options merging", () => {
         expect(entryMetas(set)).toEqual(neutralExpected);
       });
 
-      // v0.114.0 (#1729) advertises sessionRead at top level to every client;
-      // the client-neutral reasoningEfforts stays a top-level sibling of it.
-      it("advertises reasoningEfforts next to the top-level sessionRead", async () => {
+      // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+      // subagents (the RFD form, as Alas does); the client-neutral reasoningEfforts stays a top-
+      // level sibling of it.
+      it("advertises reasoningEfforts next to the subagents sessionRead of a client that declares subagents", async () => {
         const response = await agent.initialize({
           protocolVersion: 1,
-          clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
+          clientCapabilities: { subagents: {}, _meta: { reasoningEfforts: { version: 1 } } },
         });
         expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
-        expect(response._meta?.sessionRead).toEqual({ supported: true });
+        expect(response._meta?.sessionRead).toEqual({
+          supported: true,
+          subagents: {},
+          filters: { subagents: {} },
+        });
       });
     });
 
