@@ -520,7 +520,7 @@ import {
   providerCacheKeyFor,
   readContextWindow,
 } from "../context-window.js";
-import { isLoginRequiredText, resultEnd, turnErrorData } from "../result-end.js";
+import { isFailedResult, isLoginRequiredText, resultEnd, turnErrorData } from "../result-end.js";
 import {
   STARTUP_FAILURE_RESULTS_ENV,
   rejectSkippedSettings,
@@ -1096,8 +1096,9 @@ export type Session = {
    *  these are filtered out of `available_commands_update` payloads. */
   terminalSlashCommands?: string[];
   /** The uuids of the user messages this adapter pushed whose echo has not come
-   *  back yet. Claude Code stamps the echo with the same human origin as a
-   *  message typed in another client, so the uuid is what tells the two apart. */
+   *  back yet. The echo of a client's prompt or steer has the same human origin
+   *  as a message typed in another client, so the uuid is what tells the two
+   *  apart. */
   sentUserUuids?: Set<string>;
   /** The adapter commands and their slot, created by `adapterCommandsOf`. */
   adapterCommands?: AdapterCommands;
@@ -2909,7 +2910,7 @@ export class ClaudeAcpAgent {
       if (origin === "client") session.idleCompaction?.disarm("prompt");
     }
 
-    const userMessage = promptToClaude(params);
+    const userMessage = promptToClaude(params, origin === "client" ? "client" : "adapter");
     const promptUuid = randomUUID();
     userMessage.uuid = promptUuid;
 
@@ -6289,7 +6290,9 @@ export class ClaudeAcpAgent {
               asyncTasks.autonomousTurnOpen &&
               (message.num_turns > 0 || message.is_error)
             ) {
-              await asyncTasks.autonomousTurnEnded(message.is_error ? "failed" : "completed");
+              await asyncTasks.autonomousTurnEnded(
+                isFailedResult(message) ? "failed" : "completed",
+              );
             }
             const pendingExitPlanModeInterruption = session.pendingExitPlanModeInterruption;
             const pendingExitPlanContextReset = session.pendingExitPlanContextReset;
@@ -6363,7 +6366,7 @@ export class ClaudeAcpAgent {
                   const pendingGoalUpdate = session.pendingGoalUpdate;
                   session.pendingGoalUpdate = undefined;
                   const goalCommandFailed =
-                    message.is_error ||
+                    isFailedResult(message) ||
                     message.stop_reason === "refusal" ||
                     ("result" in message &&
                       message.is_error &&
@@ -6800,7 +6803,7 @@ export class ClaudeAcpAgent {
               // not the steered command's outcome: keep it on the steer lane
               // and let the cycle after the pending echo decide the turn.
               if (
-                message.is_error &&
+                isFailedResult(message) &&
                 isSteering(session.activeTurn) &&
                 session.activeTurn.steeredEchoes.size > 0
               ) {
@@ -6811,10 +6814,10 @@ export class ClaudeAcpAgent {
               // An error result ends the turn with an error, unless it was
               // cancelled: the session's list row shows `error` once idle.
               session.lastTurnFailed =
-                !session.cancelled && (message.is_error || message.subtype !== "success");
+                !session.cancelled && (isFailedResult(message) || message.subtype !== "success");
               this.sessionIndex.onOwnSessionChanged(params.sessionId);
 
-              if (!message.is_error && lastAssistantModel !== null) {
+              if (!isFailedResult(message) && lastAssistantModel !== null) {
                 const activeTurnId = session.activeTurn?.promptUuid;
                 await sessionFailures.clear(
                   (failure) =>
@@ -7313,10 +7316,10 @@ export class ClaudeAcpAgent {
                   session.activeTurn.steeredAwaitingResult = true;
                 }
                 // A message typed in another client of the session (Remote
-                // Control from claude.ai or the mobile app). The adapter's own
-                // prompts and steers are stamped human too, so they are told
-                // apart by uuid: a steer matches no turn, and a turn can settle
-                // before its echo comes.
+                // Control from claude.ai or the mobile app). The prompts and
+                // steers of this adapter's client are stamped human too, so
+                // they are told apart by uuid: a steer matches no turn, and a
+                // turn can settle before its echo comes.
                 const remoteContent =
                   !sentByAdapter && isRemoteHumanMessage(message)
                     ? stripLocalCommandMetadata(message.message.content)

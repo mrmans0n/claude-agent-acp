@@ -6,6 +6,7 @@ import type { AvailableCommand } from "@agentclientprotocol/sdk/unstable";
 import type { Query, SlashCommand } from "@anthropic-ai/claude-agent-sdk";
 import { adapterAvailableCommands } from "./adapter-command.js";
 import { AIR_KIND_KEY, AIR_SKILL_PATH_KEY, withAirMeta } from "./air-extension.js";
+import { offeredToClient } from "./claude-code-commands.js";
 import { MCP_AVAILABLE_COMMAND } from "./mcp-command.js";
 import { NEUTRAL_COMMAND_PRESENTATION_KEY } from "./tool-calls/client-capabilities.js";
 import { resolveSkillPath, type SkillScanCache } from "./tool-calls/reporters/interaction.js";
@@ -38,8 +39,8 @@ function skillMeta(
 export function getAvailableSlashCommands(
   commands: SlashCommand[],
   // Names the CLI tagged terminal-bound on `system`/init (their UX lives in
-  // the CLI's own terminal, which ACP clients aren't) — filtered alongside
-  // the static list. Raw CLI names, matched before the MCP rename.
+  // the CLI's own terminal, which ACP clients aren't). Raw CLI names, matched
+  // before the MCP rename; see `offeredToClient`.
   terminalCommands?: readonly string[],
   // The session cwd of a client that gets the kind and the SKILL.md path of
   // each skill command (AIR or a neutral commandPresentation client), or
@@ -67,21 +68,10 @@ export function getAvailableSlashCommands(
     return resolved;
   };
 
-  const UNSUPPORTED_COMMANDS = [
-    "clear",
-    "cost",
-    "keybindings-help",
-    "login",
-    "logout",
-    "output-style:new",
-    "release-notes",
-    "todos",
-  ];
-
   // The adapter replaces the terminal text of `/mcp` and runs its actions,
   // even when Claude Code tags the command terminal-bound.
   const advertised = commands
-    .filter((command) => command.name !== "mcp" && !terminalCommands?.includes(command.name))
+    .filter((command) => command.name !== "mcp" && offeredToClient(command, terminalCommands))
     .map((command) => {
       const input = command.argumentHint
         ? {
@@ -108,8 +98,7 @@ export function getAvailableSlashCommands(
         // A skill without a file (bundled with the CLI, like `simplify`, or a remote connection): kind only.
         ...(skillMdPath || skillFile ? { _meta: skillMeta(skillRecords, skillMdPath) } : {}),
       };
-    })
-    .filter((command: AvailableCommand) => !UNSUPPORTED_COMMANDS.includes(command.name));
+    });
 
   // Command names must not contain whitespace and must be unique. A name
   // like "my command" is dropped, and of two commands named "review" only the
