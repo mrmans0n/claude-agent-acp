@@ -1008,21 +1008,25 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       });
     });
 
-    // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-    // the client-neutral diffPatch key stays a top-level sibling of jetbrains.
-    it("advertises diffPatch next to the AIR sessionRewind of a client that declares both", async () => {
+    // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+    // to sessionRewind; the client-neutral diffPatch key stays a top-level sibling of jetbrains.
+    it("advertises diffPatch next to the AIR sessionWriterGuard of a client that declares both", async () => {
       const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
         protocolVersion: 1,
         clientCapabilities: {
           _meta: {
             diffPatch: { version: 1 },
-            jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+            jetbrains: {
+              air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] },
+            },
           },
         },
       });
 
       expect(response._meta?.diffPatch).toEqual({ version: 1, format: "git_patch" });
-      expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+      expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+        expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      );
     });
 
     it("advertises the git patch format only to a client that opts in", async () => {
@@ -1281,21 +1285,25 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       });
     });
 
-    // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-    // the client-neutral planFile key stays a top-level sibling of jetbrains.
-    it("advertises planFile next to the AIR sessionRewind of a client that declares both", async () => {
+    // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+    // to sessionRewind; the client-neutral planFile key stays a top-level sibling of jetbrains.
+    it("advertises planFile next to the AIR sessionWriterGuard of a client that declares both", async () => {
       const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
         protocolVersion: 1,
         clientCapabilities: {
           _meta: {
             planFile: { version: 1 },
-            jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+            jetbrains: {
+              air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] },
+            },
           },
         },
       });
 
       expect(response._meta?.planFile).toEqual({ version: 1 });
-      expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+      expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+        expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      );
     });
 
     it("advertises the plan file only to a client that opts in", async () => {

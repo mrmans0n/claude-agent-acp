@@ -892,6 +892,42 @@ describe("ACP protocol routing", () => {
     expect(response).toMatchObject({ id: 1, result: { protocolVersion: 1 } });
   });
 
+  it("serves a client that repeats initialize with v1 after v2 with the v1 core", async () => {
+    // On the raw stream, since a client app sends `initialize` only once.
+    const stream = connectRouter();
+    const writer = stream.writable.getWriter();
+    const reader = stream.readable.getReader();
+    const response = async (id: number) => {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) throw new Error("The router closed the connection");
+        if ("id" in value && value.id === id && !("method" in value)) return value;
+      }
+    };
+    const send = (id: number, method: string, params: unknown) =>
+      writer.write({ jsonrpc: "2.0", id, method, params } as v2.AnyMessage);
+
+    await send(1, "initialize", {
+      protocolVersion: v2.PROTOCOL_VERSION,
+      info: V2_CLIENT_INFO,
+      capabilities: {},
+    });
+    expect(await response(1)).toMatchObject({ result: { protocolVersion: 2 } });
+    await send(2, "initialize", { protocolVersion: 1, clientCapabilities: {} });
+    expect(await response(2)).toMatchObject({
+      result: { protocolVersion: 1, agentCapabilities: { loadSession: true } },
+    });
+    await send(3, "session/new", { cwd, mcpServers: [] });
+    const created = await response(3);
+    await writer.close();
+
+    // A v1 config option has an `id`; a v2 one has a `configId`.
+    expect(created).toMatchObject({
+      result: { configOptions: expect.arrayContaining([expect.objectContaining({ id: "model" })]) },
+    });
+    expect(agents).toHaveLength(2);
+  });
+
   it("rejects a v1 client when limited to v2", async () => {
     const initialize = v1
       .client({ name: "v1-test-client" })
@@ -4630,6 +4666,7 @@ describe("ACP v2 prompts", () => {
       "user_message_chunk",
       "agent_message",
       "agent_message_chunk",
+      "cursor_update",
       "replay_complete",
       "session_info_update",
       "state_update",
@@ -4831,6 +4868,7 @@ describe("ACP v2 prompts", () => {
           summary: text("1. Primary Request and Intent:\n   Count upward."),
         },
         { sessionUpdate: "agent_message", messageId: "msg_after", content: [] },
+        expect.objectContaining({ sessionUpdate: "cursor_update" }),
         { sessionUpdate: "replay_complete" },
         { sessionUpdate: "state_update", state: "idle", background: [] },
       ]);
@@ -4885,6 +4923,7 @@ describe("ACP v2 prompts", () => {
           messageId: "msg_answer",
           content: text("Hello!")[0],
         },
+        expect.objectContaining({ sessionUpdate: "cursor_update" }),
         { sessionUpdate: "replay_complete" },
         // The current foreground state, after the replay and before the response.
         { sessionUpdate: "state_update", state: "idle", background: [] },
@@ -4953,6 +4992,7 @@ describe("ACP v2 prompts", () => {
         [
           "agent_message",
           "agent_message_chunk",
+          "cursor_update",
           "replay_complete",
           "session_info_update",
           "state_update",
@@ -13402,6 +13442,32 @@ describe("ACP v2 auth", () => {
         expect.any(Function),
       );
       expect((await authUpdate(3)).authStatus).toMatchObject({ kind: "account" });
+    });
+  });
+
+  it("reports the user signed out when the read after auth/logout times out", async () => {
+    const { app, authUpdate, acpAuthUpdates } = v2Client();
+    await app.connectWith(connectRouter(), async (agent) => {
+      await initializeV2(agent);
+      await authUpdate(1);
+      // Node kills `claude auth status` at the 5 s timeout of the exec.
+      execFileSpy.mockImplementation((...invocation: unknown[]) => {
+        const args = invocation[1] as string[];
+        const callback = invocation[invocation.length - 1] as (...a: unknown[]) => void;
+        if (args[1] !== "status") return callback(null, { stdout: "", stderr: "" });
+        callback(
+          Object.assign(new Error("Command failed"), {
+            killed: true,
+            signal: "SIGTERM",
+            stdout: "",
+          }),
+        );
+      });
+
+      await agent.request(v2.methods.agent.auth.logout, {});
+
+      expect((await authUpdate(2)).authStatus).toEqual({ kind: "none", label: "Not logged in" });
+      await vi.waitFor(() => expect(acpAuthUpdates.at(-1)).toEqual({ state: "unauthenticated" }));
     });
   });
 });
