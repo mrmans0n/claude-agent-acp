@@ -269,6 +269,8 @@ export function buildModelConfigOption(
    *  {@link modelReasoningEffortsMeta}). A client that is not AIR gets no AIR key. */
   airClient = false,
   useNeutralRecommendedValue: boolean = false,
+  /** Each entry names its model's effort levels in the client-neutral form. */
+  neutralReasoningEfforts = false,
 ): SessionConfigOption {
   const defaultInfo = modelInfos.find((model) => model.value === "default");
   // The listed model that the `default` row runs, which names the row.
@@ -332,7 +334,7 @@ export function buildModelConfigOption(
       description: info?.description || undefined,
     });
   }
-  if (airClient) {
+  if (airClient || neutralReasoningEfforts) {
     // The `default` row runs the model it resolves to; without one, it
     // names no efforts.
     for (const option of options) {
@@ -340,6 +342,7 @@ export function buildModelConfigOption(
         option.value === "default"
           ? defaultTarget
           : modelInfos.find((info) => info.value === option.value),
+        airClient ? "air" : "neutral",
       );
       if (meta) option._meta = meta;
     }
