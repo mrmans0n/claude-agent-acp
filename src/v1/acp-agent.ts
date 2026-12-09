@@ -4158,6 +4158,7 @@ export class ClaudeAcpAgent {
         title?: string;
         details?: string;
         severity?: "warning" | "error";
+        rateLimit?: SDKRateLimitInfo;
       } = {},
     ): Promise<PublishedSessionFailure | undefined> => {
       const turnId = options.turnScoped === false ? undefined : session.activeTurn?.promptUuid;
@@ -4167,6 +4168,7 @@ export class ClaudeAcpAgent {
         title: options.title,
         details: options.details,
         severity: options.severity,
+        rateLimit: options.rateLimit,
       });
     };
 
@@ -5094,6 +5096,7 @@ export class ClaudeAcpAgent {
       kind: ClaudeFailureKind,
       error: unknown,
       title?: string,
+      rateLimit?: SDKRateLimitInfo,
     ) => {
       if (!session.cancelled) {
         // The turn ends with an error: its list row shows `error`.
@@ -5123,7 +5126,7 @@ export class ClaudeAcpAgent {
         await publishSessionFailure(kind, { turnScoped: false, title });
         return;
       }
-      const failure = await createSessionFailure(kind, { title });
+      const failure = await createSessionFailure(kind, { title, rateLimit });
       if (!failure) {
         failActive(error);
         return;
@@ -7004,6 +7007,7 @@ export class ClaudeAcpAgent {
                         ended.error,
                       ),
                       lastAssistantFailureTitle ?? ended.error,
+                      turnErrorData(lastAssistantError, turnRateLimit)?.rateLimit,
                     );
                     break;
                   }
@@ -7067,6 +7071,7 @@ export class ClaudeAcpAgent {
                         ended.error,
                       ),
                       lastAssistantFailureTitle ?? ended.error,
+                      turnErrorData(lastAssistantError, turnRateLimit)?.rateLimit,
                     );
                     break;
                   }
