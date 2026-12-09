@@ -3261,6 +3261,135 @@ describe("task notification replay", () => {
     });
   });
 
+  describe("the end of a background Agent", () => {
+    const agentCapabilities = {
+      subagents: {},
+      _meta: { jetbrains: { air: { version: 1, capabilities: ["asyncTasks"] } } },
+    } as ClientCapabilities;
+    const backgroundLaunch = (inputFlag: boolean) => [
+      record({
+        type: "assistant",
+        uuid: "a1",
+        message: {
+          id: "m1",
+          role: "assistant",
+          model: "claude-opus-5",
+          content: [
+            {
+              type: "tool_use",
+              id: "toolu_agent",
+              name: "Agent",
+              input: {
+                description: "Explore",
+                prompt: "Look around",
+                ...(inputFlag ? { run_in_background: true } : {}),
+              },
+            },
+          ],
+        },
+      }),
+      record({
+        type: "user",
+        uuid: "u2",
+        message: {
+          role: "user",
+          content: [
+            {
+              type: "tool_result",
+              tool_use_id: "toolu_agent",
+              content: [{ type: "text", text: "Async agent launched successfully.\nagentId: a1" }],
+            },
+          ],
+        },
+      }),
+    ];
+    const agentNotification = (status: string, uuid = `u-${status}`) =>
+      record({
+        type: "user",
+        uuid,
+        message: { role: "user", content: notificationText(status, "toolu_agent") },
+        origin: { kind: "task-notification" },
+      });
+    const later = record({
+      type: "user",
+      uuid: "u9",
+      message: { role: "user", content: "What did it find?" },
+    });
+    const trace = (updates: AcpSessionNotification[]) =>
+      updates.flatMap(({ sessionId: target, update }) =>
+        update.sessionUpdate === "subagent_spawned" ||
+        update.sessionUpdate === "subagent_state_update" ||
+        update.sessionUpdate === "user_message_chunk"
+          ? [
+              [
+                target,
+                update.sessionUpdate,
+                (update as { state?: string }).state ??
+                  (update as { content?: { text?: string } }).content?.text,
+              ],
+            ]
+          : [],
+      );
+
+    it.each([
+      { status: "completed", state: "completed" },
+      { status: "failed", state: "failed" },
+      { status: "stopped", state: "cancelled" },
+    ])("sends the $status end at the position of its notification", async ({ status, state }) => {
+      const updates = await replay(
+        [...backgroundLaunch(false), agentNotification(status), later],
+        agentCapabilities,
+      );
+
+      expect(trace(updates)).toEqual([
+        ["s1", "subagent_spawned", undefined],
+        ["s1", "subagent_state_update", state],
+        ["s1", "user_message_chunk", "What did it find?"],
+        // The end state of each child after the history.
+        ["s1", "subagent_state_update", state],
+      ]);
+      expect(
+        updates.find(({ update }) => update.sessionUpdate === "subagent_state_update")?.update,
+      ).toEqual({
+        sessionUpdate: "subagent_state_update",
+        subagentSessionId: "s1:replay-subagent:toolu_agent",
+        state,
+      });
+    });
+
+    it("sends a repeated notification of the same end once at its position", async () => {
+      const updates = await replay(
+        [
+          ...backgroundLaunch(true),
+          agentNotification("completed"),
+          agentNotification("completed", "u-again"),
+          later,
+        ],
+        agentCapabilities,
+      );
+
+      expect(trace(updates)).toEqual([
+        ["s1", "subagent_spawned", undefined],
+        ["s1", "subagent_state_update", "completed"],
+        ["s1", "user_message_chunk", "What did it find?"],
+        ["s1", "subagent_state_update", "completed"],
+      ]);
+    });
+
+    it.each([false, true])(
+      "does not take the launch result for the end of a child without a notification (input flag %s)",
+      async (inputFlag) => {
+        const updates = await replay(backgroundLaunch(inputFlag), agentCapabilities);
+
+        // The process that ran the child is gone, so the load ends it as disconnected.
+        expect(trace(updates)).toEqual([
+          ["s1", "subagent_spawned", undefined],
+          ["s1", "subagent_state_update", "disconnected"],
+        ]);
+      },
+    );
+  });
+
   it("keeps a task-notification delivery with a subkind as a prompt", async () => {
     const updates = await replay([
       record({
@@ -6300,9 +6429,9 @@ describe("permission request cancellation", () => {
   // v0.108.0 (#1627): Claude Code's setting decides whether the request
   // offers clearing the context. The neutral presentation record does not
   // change with the options.
-  // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-  // the client-neutral permissionPresentation and questionCustomAnswer key stays a top-level sibling of jetbrains.
-  it("advertises permissionPresentation and questionCustomAnswer next to the AIR sessionRewind of a client that declares both", async () => {
+  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+  // to sessionRewind; the client-neutral permissionPresentation and questionCustomAnswer key stays a top-level sibling of jetbrains.
+  it("advertises permissionPresentation and questionCustomAnswer next to the AIR sessionWriterGuard of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -6312,14 +6441,16 @@ describe("permission request cancellation", () => {
         _meta: {
           permissionPresentation: { version: 1 },
           questionCustomAnswer: { version: 1 },
-          jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+          jetbrains: { air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] } },
         },
       },
     });
 
     expect(response._meta?.permissionPresentation).toEqual({ version: 1 });
     expect(response._meta?.questionCustomAnswer).toEqual({ version: 1 });
-    expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+    expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+    );
   });
 
   // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
@@ -13220,8 +13351,9 @@ describe("stop reason propagation", () => {
     });
 
     // The record carries the info of the turn's latest rate_limit_event, as the
-    // field's doc says, not the first one the turn saw.
-    it("carries the latest rate limit info of the turn", async () => {
+    // field's doc says: not the first one the turn saw, and also one that came
+    // after the assistant error, before the result that ends the turn.
+    it("carries the latest rate limit info of the turn, also one after its assistant error", async () => {
       const { agent } = await neutralAgent();
       const latest = { status: "rejected", resetsAt: 1700007200, rateLimitType: "five_hour" };
       injectSession(agent, [
@@ -13231,13 +13363,13 @@ describe("stop reason propagation", () => {
           uuid: randomUUID(),
           session_id: "test-session",
         },
+        createAssistantError("rate_limit", "Rate limited."),
         {
           type: "rate_limit_event",
           rate_limit_info: latest,
           uuid: randomUUID(),
           session_id: "test-session",
         },
-        createAssistantError("rate_limit", "Rate limited."),
         failedResult("Rate limited."),
       ]);
 
@@ -14983,9 +15115,9 @@ describe("model refusal fallback handling", () => {
     expect(notice.content.text).toContain("This request tripped a safety classifier.");
   });
 
-  // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-  // the client-neutral sessionFailure key stays a top-level sibling of jetbrains.
-  it("advertises sessionFailure next to the AIR sessionRewind of a client that declares both", async () => {
+  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+  // to sessionRewind; the client-neutral sessionFailure key stays a top-level sibling of jetbrains.
+  it("advertises sessionFailure next to the AIR sessionWriterGuard of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -14994,13 +15126,15 @@ describe("model refusal fallback handling", () => {
       clientCapabilities: {
         _meta: {
           sessionFailure: { version: 1 },
-          jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+          jetbrains: { air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] } },
         },
       },
     });
 
     expect(response._meta?.sessionFailure).toEqual({ version: 1 });
-    expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+    expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+    );
   });
 
   // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
@@ -16047,9 +16181,9 @@ describe("skill commands in available_commands_update", () => {
     });
   });
 
-  // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-  // the client-neutral commandPresentation key stays a top-level sibling of jetbrains.
-  it("advertises commandPresentation next to the AIR sessionRewind of a client that declares both", async () => {
+  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+  // to sessionRewind; the client-neutral commandPresentation key stays a top-level sibling of jetbrains.
+  it("advertises commandPresentation next to the AIR sessionWriterGuard of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -16058,18 +16192,20 @@ describe("skill commands in available_commands_update", () => {
       clientCapabilities: {
         _meta: {
           commandPresentation: { version: 1 },
-          jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+          jetbrains: { air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] } },
         },
       },
     });
 
     expect(response._meta?.commandPresentation).toEqual({ version: 1 });
-    expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+    expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+    );
   });
 
-  // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-  // the client-neutral loadReplayEnd key stays a top-level sibling of jetbrains.
-  it("advertises loadReplayEnd next to the AIR sessionRewind of a client that declares both", async () => {
+  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+  // to sessionRewind; the client-neutral loadReplayEnd key stays a top-level sibling of jetbrains.
+  it("advertises loadReplayEnd next to the AIR sessionWriterGuard of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -16078,13 +16214,15 @@ describe("skill commands in available_commands_update", () => {
       clientCapabilities: {
         _meta: {
           loadReplayEnd: { version: 1 },
-          jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+          jetbrains: { air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] } },
         },
       },
     });
 
     expect(response._meta?.loadReplayEnd).toEqual({ version: 1 });
-    expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+    expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+    );
   });
 
   // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
@@ -16724,6 +16862,7 @@ describe("logout", () => {
         "diffPatch",
         "planFile",
         "backgroundSubagents",
+        "sessionWriterGuard",
         "knownModels",
       ],
       goal: { version: 1, controlMethod: GOAL_CONTROL_METHOD, actions: ["set", "clear"] },
@@ -16810,9 +16949,9 @@ describe("logout", () => {
   describe("client-neutral agent file-change report advert", () => {
     const optIn = { agentFileChangeReport: { version: 1 } };
 
-    // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-    // the client-neutral agentFileChangeReport key stays a top-level sibling of jetbrains.
-    it("advertises agentFileChangeReport next to the AIR sessionRewind of a client that declares both", async () => {
+    // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+    // to sessionRewind; the client-neutral agentFileChangeReport key stays a top-level sibling of jetbrains.
+    it("advertises agentFileChangeReport next to the AIR sessionWriterGuard of a client that declares both", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
@@ -16821,13 +16960,17 @@ describe("logout", () => {
         clientCapabilities: {
           _meta: {
             agentFileChangeReport: { version: 1 },
-            jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+            jetbrains: {
+              air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] },
+            },
           },
         },
       });
 
       expect(response._meta?.agentFileChangeReport).toEqual({ version: 1 });
-      expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+      expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+        expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      );
     });
 
     // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
@@ -16921,6 +17064,7 @@ describe("logout", () => {
         "diffPatch",
         "planFile",
         "backgroundSubagents",
+        "sessionWriterGuard",
         "knownModels",
       ],
       goal: { version: 1, controlMethod: GOAL_CONTROL_METHOD, actions: ["set", "clear"] },
@@ -17088,9 +17232,9 @@ describe("session/fork", () => {
 
   // The reader runs from setup (#1623), so a cron cycle that Claude Code runs
   // before the first prompt predicts after its own result, for no request.
-  // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-  // the client-neutral promptSuggestions key stays a top-level sibling of jetbrains.
-  it("advertises promptSuggestions next to the AIR sessionRewind of a client that declares both", async () => {
+  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+  // to sessionRewind; the client-neutral promptSuggestions key stays a top-level sibling of jetbrains.
+  it("advertises promptSuggestions next to the AIR sessionWriterGuard of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -17099,13 +17243,15 @@ describe("session/fork", () => {
       clientCapabilities: {
         _meta: {
           promptSuggestions: { version: 1 },
-          jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+          jetbrains: { air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] } },
         },
       },
     });
 
     expect(response._meta?.promptSuggestions).toEqual({ version: 1 });
-    expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+    expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+    );
   });
 
   // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
@@ -17439,6 +17585,28 @@ describe("session/fork", () => {
     expect(createSession).toHaveBeenCalledWith(
       expect.objectContaining({ cwd: "/workspace", additionalDirectories: ["/workspace/extra"] }),
       expect.objectContaining({ resume: "fork-id" }),
+    );
+  });
+
+  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+  // to sessionRewind; the client-neutral forkPoint key stays a top-level sibling of jetbrains.
+  it("advertises forkPoint next to the AIR sessionWriterGuard of a client that declares both", async () => {
+    const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    }).initialize({
+      protocolVersion: 1,
+      clientCapabilities: {
+        _meta: {
+          forkPoint: { version: 1 },
+          jetbrains: { air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] } },
+        },
+      },
+    });
+
+    expect((response._meta as any)?.forkPoint).toEqual({ version: 1, boundary: "message" });
+    expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
     );
   });
 
@@ -33799,9 +33967,9 @@ describe("agent selection config option", () => {
   });
 
   describe("switching the model", () => {
-    // v0.112.0 (#1704): sessionRewind joins the AIR capability list of initialize;
-    // the client-neutral recommendedConfigValue key stays a top-level sibling of jetbrains.
-    it("advertises recommendedConfigValue next to the AIR sessionRewind of a client that declares both", async () => {
+    // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
+    // to sessionRewind; the client-neutral recommendedConfigValue key stays a top-level sibling of jetbrains.
+    it("advertises recommendedConfigValue next to the AIR sessionWriterGuard of a client that declares both", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
@@ -33810,13 +33978,17 @@ describe("agent selection config option", () => {
         clientCapabilities: {
           _meta: {
             recommendedConfigValue: { version: 1 },
-            jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+            jetbrains: {
+              air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] },
+            },
           },
         },
       });
 
       expect(response._meta?.recommendedConfigValue).toEqual({ version: 1 });
-      expect((response._meta?.jetbrains as any)?.air?.capabilities).toContain("sessionRewind");
+      expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+        expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      );
     });
 
     // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
