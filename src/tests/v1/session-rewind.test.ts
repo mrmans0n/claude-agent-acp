@@ -185,7 +185,7 @@ describe("_session/rewind on v1", { timeout: 10_000 }, () => {
     vi.unstubAllGlobals();
     vi.unstubAllEnvs();
     vi.clearAllMocks();
-    await rm(dir, { recursive: true, force: true });
+    await rm(dir, { recursive: true, force: true, maxRetries: 10 });
   });
 
   async function start(capabilities: ClientCapabilities = REWIND_CLIENT) {
@@ -254,6 +254,24 @@ describe("_session/rewind on v1", { timeout: 10_000 }, () => {
         subagents: {},
         filters: { subagents: {} },
       });
+    });
+
+    // v0.117.0 (#1750) adds modelList to the AIR capability list of initialize; the
+    // client-neutral sessionRewind stays a top-level sibling of jetbrains.
+    it("answers a neutral opt-in next to the AIR modelList of an AIR client that declares sessionRewind", async () => {
+      const response = (await agent.initialize({
+        protocolVersion: 1,
+        clientCapabilities: {
+          _meta: {
+            sessionRewind: { version: 1 },
+            jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
+          },
+        },
+      })) as InitializeResponse;
+      expect((response._meta as any)?.sessionRewind).toEqual({ version: 1 });
+      expect((response._meta as any)?.jetbrains?.air?.capabilities).toEqual(
+        expect.arrayContaining(["sessionRewind", "modelList"]),
+      );
     });
 
     it.each([
