@@ -1,7 +1,7 @@
 /**
  * The session index of one ACP connection: what `ClaudeAcpAgent` does for a
- * client that declared `sessionIndex`, and the archive of an AIR client
- * without it. The agent keeps thin call sites; everything else
+ * client that declared `sessionIndex` (AIR, or the client-neutral
+ * `_meta.sessionIndex`), and the archive of an AIR client without it. The agent keeps thin call sites; everything else
  * lives here.
  *
  * Wire contract: docs/air-extensions.md, "Session index".
@@ -21,6 +21,13 @@ import type { Logger } from "../logger.js";
 import { SessionIndexConnection } from "../session-index/connection.js";
 import { isArchivedTitle, visibleTitle } from "../session-index/archive-title.js";
 import { renameSession, type RetitledSession } from "../session-index/rename.js";
+import {
+  AIR_SESSION_INDEX_META,
+  clientOptsIntoNeutralSessionIndex,
+  NEUTRAL_SESSION_INDEX_META,
+  withNeutralSessionIndexCapabilities,
+  type SessionIndexMeta,
+} from "../session-index/meta.js";
 import {
   LIST_CHANGES_METHOD,
   LIST_SUBSCRIBE_METHOD,
@@ -71,6 +78,11 @@ export type SessionIndexHost = {
 type EmptyResponse = Record<string, never>;
 
 export class V1SessionIndex extends SessionIndexConnection {
+  /** Where the client reads and writes the index metadata: AIR's for an AIR
+   *  client that declared `sessionIndex`, `_meta.sessionIndex` for a client
+   *  that opted into the client-neutral index; set by {@link negotiate}. */
+  private meta?: SessionIndexMeta;
+
   constructor(private readonly host: SessionIndexHost) {
     super({
       loaded: (id) => this.loaded(id),
@@ -96,15 +108,53 @@ export class V1SessionIndex extends SessionIndexConnection {
     });
   }
 
+  /** Sets the index up for the client of `initialize`. An AIR client gets
+   *  it only through its AIR capability (see {@link initialize}); any other
+   *  client through `_meta.sessionIndex`, on ACP v1 only. */
   negotiate(request: InitializeRequest): void {
     this.initialize(request.clientCapabilities);
+    this.meta = this.sessionIndexService ? AIR_SESSION_INDEX_META : undefined;
+    if (!this.host.isAirClient() && clientOptsIntoNeutralSessionIndex(request.clientCapabilities)) {
+      this.meta = NEUTRAL_SESSION_INDEX_META;
+      this.sessionIndexService = new SessionIndexService({
+        meta: NEUTRAL_SESSION_INDEX_META,
+        ownSessionState: (sessionId) => this.ownSessionState(sessionId),
+        notifyListChanges: (changes) =>
+          this.host.agent.client.extNotification(LIST_CHANGES_METHOD, changes),
+        logError: (message, error) =>
+          this.host.agent.logger.error(`[session-index] ${message}:`, error),
+      });
+    }
   }
 
-  /** A stored title as the client shows it: an AIR client gets the title
-   *  of an archived session without the archive prefix, as in its list;
-   *  every other client the title as stored. */
+  /** A stored title as the client shows it: an AIR client and a client
+   *  with the session index get the title of an archived session without
+   *  the archive prefix, as in the list; every other client the title as
+   *  stored. */
   clientTitle(title: string): string {
-    return this.host.isAirClient() && isArchivedTitle(title) ? visibleTitle(title) : title;
+    const strip = this.host.isAirClient() || this.sessionIndexService !== undefined;
+    return strip && isArchivedTitle(title) ? visibleTitle(title) : title;
+  }
+
+  /** The AIR capabilities the agent advertises for the index, only to an
+   *  AIR client that declared `sessionIndex` (see
+   *  {@link SessionIndexConnection.capabilities}). A client with the
+   *  client-neutral index gets the same names under `_meta.sessionIndex`
+   *  (see {@link withNeutralCapabilities}). */
+  override capabilities(): string[] {
+    return this.meta === NEUTRAL_SESSION_INDEX_META ? [] : super.capabilities();
+  }
+
+  /** The initialize `_meta` with top-level `sessionIndex` for a client that
+   *  opted into the client-neutral index; unchanged for every other client.
+   *  The neutral list has no sessionTranscriptText: only an AIR client can
+   *  declare it. */
+  withNeutralCapabilities(
+    meta: Record<string, unknown> | undefined,
+  ): Record<string, unknown> | undefined {
+    return this.meta === NEUTRAL_SESSION_INDEX_META
+      ? withNeutralSessionIndexCapabilities(meta, super.capabilities())
+      : meta;
   }
 
   /** An AIR client archives with session/delete (see {@link deleteSession}):
@@ -176,6 +226,28 @@ export class V1SessionIndex extends SessionIndexConnection {
   private isUnwrittenSession(sessionId: string): boolean {
     const session = this.host.agent.sessions[sessionId];
     return isUnwrittenSession(session, session?.queryClosed === true);
+  }
+
+  /** Tells a client of the client-neutral index the archive state of a
+   *  session retained on this connection with `_meta.sessionIndex.archived`
+   *  (RFD #2161's `archived` field), also once the archive closed it; every
+   *  other client as {@link SessionIndexConnection.reportArchived} does. */
+  protected override async reportArchived(
+    sessionId: string,
+    archived: boolean,
+    retained: boolean,
+  ): Promise<void> {
+    if (this.meta !== NEUTRAL_SESSION_INDEX_META) {
+      return super.reportArchived(sessionId, archived, retained);
+    }
+    if (!retained) return;
+    await this.host.agent.client.sessionUpdate({
+      sessionId,
+      update: {
+        sessionUpdate: "session_info_update",
+        _meta: NEUTRAL_SESSION_INDEX_META.with(undefined, "archived", archived),
+      },
+    });
   }
 }
 
