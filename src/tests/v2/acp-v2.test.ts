@@ -737,66 +737,6 @@ describe("ACP protocol routing", () => {
     expect(response._meta?.diffPatch).toBeUndefined();
   });
 
-  it("ignores the client-neutral plan file opt-in of a v2 client", async () => {
-    const { app, authUpdate } = v2Client();
-    const response = await app.connectWith(connectRouter(), async (agent) => {
-      const response = await initializeV2(agent, { _meta: { planFile: { version: 1 } } });
-      await authUpdate(1);
-      return response;
-    });
-
-    expect(response._meta?.planFile).toBeUndefined();
-  });
-
-  it("ignores the client-neutral session failure opt-in of a v2 client", async () => {
-    const { app, authUpdate } = v2Client();
-    const response = await app.connectWith(connectRouter(), async (agent) => {
-      const response = await initializeV2(agent, { _meta: { sessionFailure: { version: 1 } } });
-      await authUpdate(1);
-      return response;
-    });
-
-    expect(response._meta?.sessionFailure).toBeUndefined();
-  });
-
-  it("ignores the client-neutral presentation opt-ins of a v2 client", async () => {
-    const { app, authUpdate } = v2Client();
-    const response = await app.connectWith(connectRouter(), async (agent) => {
-      const response = await initializeV2(agent, {
-        _meta: {
-          permissionPresentation: { version: 1 },
-          questionCustomAnswer: { version: 1 },
-          recommendedConfigValue: { version: 1 },
-          commandPresentation: { version: 1 },
-          loadReplayEnd: { version: 1 },
-          promptSuggestions: { version: 1 },
-        },
-      });
-      await authUpdate(1);
-      return response;
-    });
-
-    expect(response._meta?.permissionPresentation).toBeUndefined();
-    expect(response._meta?.questionCustomAnswer).toBeUndefined();
-    expect(response._meta?.recommendedConfigValue).toBeUndefined();
-    expect(response._meta?.commandPresentation).toBeUndefined();
-    expect(response._meta?.loadReplayEnd).toBeUndefined();
-    expect(response._meta?.promptSuggestions).toBeUndefined();
-  });
-
-  it("ignores the client-neutral agent file-change report opt-in of a v2 client", async () => {
-    const { app, authUpdate } = v2Client();
-    const response = await app.connectWith(connectRouter(), async (agent) => {
-      const response = await initializeV2(agent, {
-        _meta: { agentFileChangeReport: { version: 1 } },
-      });
-      await authUpdate(1);
-      return response;
-    });
-
-    expect(response._meta?.agentFileChangeReport).toBeUndefined();
-  });
-
   it("does not advertise the AIR async tasks and goal extensions to a v2 AIR client", async () => {
     const { app, authUpdate } = v2Client();
     const response = await app.connectWith(connectRouter(), async (agent) => {

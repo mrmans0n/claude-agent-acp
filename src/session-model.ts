@@ -8,7 +8,6 @@ import {
   type Settings,
 } from "@anthropic-ai/claude-agent-sdk";
 import { AIR_RECOMMENDED_CONFIG_VALUE_CAPABILITY, withAirMeta } from "./air-extension.js";
-import { NEUTRAL_RECOMMENDED_CONFIG_VALUE_KEY } from "./tool-calls/client-capabilities.js";
 import { bedrockRegionPrefix, PROVIDER_ID } from "./gateway-models.js";
 import { modelReasoningEffortsMeta } from "./session-effort.js";
 import type { QuerySettings } from "./query-settings.js";
@@ -268,9 +267,6 @@ export function buildModelConfigOption(
   /** The client is AIR: each entry names its model's effort levels (see
    *  {@link modelReasoningEffortsMeta}). A client that is not AIR gets no AIR key. */
   airClient = false,
-  useNeutralRecommendedValue: boolean = false,
-  /** Each entry names its model's effort levels in the client-neutral form. */
-  neutralReasoningEfforts = false,
 ): SessionConfigOption {
   const defaultInfo = modelInfos.find((model) => model.value === "default");
   // The listed model that the `default` row runs, which names the row.
@@ -334,7 +330,7 @@ export function buildModelConfigOption(
       description: info?.description || undefined,
     });
   }
-  if (airClient || neutralReasoningEfforts) {
+  if (airClient) {
     // The `default` row runs the model it resolves to; without one, it
     // names no efforts.
     for (const option of options) {
@@ -342,21 +338,10 @@ export function buildModelConfigOption(
         option.value === "default"
           ? defaultTarget
           : modelInfos.find((info) => info.value === option.value),
-        airClient ? "air" : "neutral",
       );
       if (meta) option._meta = meta;
     }
   }
-
-  const airMeta = concreteRecommendation
-    ? withAirMeta(undefined, AIR_RECOMMENDED_CONFIG_VALUE_CAPABILITY, recommended.value)
-    : undefined;
-  // The client-neutral record only names a row: the `default` row and the
-  // current value stay as they are.
-  const neutralMeta =
-    useNeutralRecommendedValue && recommended !== null
-      ? { [NEUTRAL_RECOMMENDED_CONFIG_VALUE_KEY]: { version: 1, value: recommended.value } }
-      : undefined;
 
   return {
     id: MODEL_CONFIG_ID,
@@ -365,7 +350,11 @@ export function buildModelConfigOption(
     category: "model",
     type: "select",
     currentValue,
-    ...(airMeta || neutralMeta ? { _meta: { ...airMeta, ...neutralMeta } } : {}),
+    ...(concreteRecommendation
+      ? {
+          _meta: withAirMeta(undefined, AIR_RECOMMENDED_CONFIG_VALUE_CAPABILITY, recommended.value),
+        }
+      : {}),
     options,
   };
 }

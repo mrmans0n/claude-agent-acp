@@ -95,9 +95,8 @@ export function isExitPlanInterruptionResult(
   );
 }
 
-/** The base ID of an approved plan. AIR and a client-neutral `planFile` client
- * append the review ID to keep each approval in the transcript. Other clients
- * replace one plan per session.
+/** The base ID of an approved plan. AIR appends the review ID to keep each
+ * approval in the transcript. Other clients replace one plan per session.
  * The TodoWrite checklist is a separate plan. */
 export const PLAN_MODE_PLAN_ID = "plan-mode";
 
@@ -120,8 +119,7 @@ export function approvedPlan(input: unknown, output: unknown): string | undefine
 
 /** The update that shows an approved plan to a client that supports plan
  * operations (the `plan` client capability, which every v2 client has).
- * For AIR and a neutral `planFile` client, pass the review ID to join the
- * plan to its approval card. */
+ * For AIR, pass the review ID to join the plan to its approval card. */
 export function planModeUpdate(
   plan: string,
   reviewToolCallId?: string,

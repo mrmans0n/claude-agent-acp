@@ -1,6 +1,5 @@
 import type { SessionConfigOption } from "@agentclientprotocol/sdk/unstable";
 import type { EffortLevel, ModelInfo, Settings } from "@anthropic-ai/claude-agent-sdk";
-import { NEUTRAL_REASONING_EFFORTS_KEY } from "./tool-calls/client-capabilities.js";
 import {
   AIR_REASONING_EFFORTS_KEY,
   AIR_RECOMMENDED_CONFIG_VALUE_CAPABILITY,
@@ -155,22 +154,18 @@ export function recommendedEffortLevel(levels: readonly string[]): string | unde
 
 /**
  * The `_meta` of a `model` option entry for `model`: its effort levels and
- * the recommended one, at `_meta.jetbrains.air.reasoningEfforts` for an AIR
- * client and at `_meta.reasoningEfforts` (with `version: 1`) for a client of
- * the client-neutral form. They match the effort option that
- * {@link buildEffortConfigOption} builds for the model, without its `default`
- * row. Undefined for a model without effort levels.
+ * the recommended one, at `_meta.jetbrains.air.reasoningEfforts`. They match
+ * the effort option that {@link buildEffortConfigOption} builds for the
+ * model, without its `default` row. Undefined for a model without effort
+ * levels.
  */
 export function modelReasoningEffortsMeta(
   model: ModelInfo | undefined,
-  form: "air" | "neutral" = "air",
 ): Record<string, unknown> | undefined {
   const values = supportedEffortLevels(model);
   const recommended = recommendedEffortLevel(values);
   if (recommended === undefined) return undefined;
-  return form === "air"
-    ? withAirMeta(undefined, AIR_REASONING_EFFORTS_KEY, { values, recommended })
-    : { [NEUTRAL_REASONING_EFFORTS_KEY]: { version: 1, values, recommended } };
+  return withAirMeta(undefined, AIR_REASONING_EFFORTS_KEY, { values, recommended });
 }
 
 export function buildEffortConfigOption(

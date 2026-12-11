@@ -120,13 +120,6 @@ export type ConfigOptionPresentation = {
   /** The client is AIR: each `model` option entry names its model's effort
    *  levels at `_meta.jetbrains.air.reasoningEfforts`. */
   airClient?: boolean;
-  /** Name the recommended model in `_meta.recommendedConfigValue`, and keep the
-   *  rows and the current value as they are. */
-  useNeutralRecommendedValue?: boolean;
-  /** Each `model` option entry names its model's effort levels at
-   *  `_meta.reasoningEfforts`, the client-neutral form. An AIR client gets
-   *  the AIR form instead. */
-  neutralReasoningEfforts?: boolean;
 };
 
 /**
@@ -180,8 +173,6 @@ export function buildConfigOptions(
         modelInfos,
         presentation?.useRecommendedValue === true,
         presentation?.airClient === true,
-        presentation?.useNeutralRecommendedValue === true,
-        presentation?.neutralReasoningEfforts === true,
       ),
     );
   }

@@ -43,8 +43,6 @@ let optionsRefusal: Error | undefined;
 let setModelImpl: ((model: string) => Promise<void>) | undefined;
 let interruptImpl: (() => Promise<undefined>) | undefined;
 let closeSpy: ReturnType<typeof vi.fn<() => void>>;
-/** What the stream sends before it waits for the query to close. */
-let liveMessages: Record<string, unknown>[] = [];
 let mcpServerStatusResult: () => Promise<Array<{ name: string; status: string }>>;
 let mcpAuthenticateImpl: (serverName: string) => Promise<{
   authUrl?: string;
@@ -60,8 +58,6 @@ let initPid: number | undefined;
 /** The query's `enableRemoteControl`; left off the query when unset. */
 let enableRemoteControlImpl:
   ((enabled: boolean, name?: string) => Promise<{ session_url?: string }>) | undefined;
-/** Claude Code's `applied.effort` in its `get_settings` answer; none when unset. */
-let appliedEffort: string | undefined;
 vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
   const actual = await vi.importActual<typeof import("@anthropic-ai/claude-agent-sdk")>(
     "@anthropic-ai/claude-agent-sdk",
@@ -86,8 +82,6 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
           streamClosed();
         },
         next: async () => {
-          const live = liveMessages.shift();
-          if (live) return { done: false as const, value: live };
           await closed;
           return { done: true as const, value: undefined };
         },
@@ -107,10 +101,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
           contextUsageCalls.push(opts);
           return contextUsageResult ? contextUsageResult() : Promise.resolve(DEFAULT_CONTEXT_USAGE);
         },
-        getSettings: async () => ({
-          applied: appliedEffort ? { effort: appliedEffort } : {},
-          errors: settingsErrors,
-        }),
+        getSettings: async () => ({ applied: {}, errors: settingsErrors }),
         mcpServerStatus: () => mcpServerStatusResult(),
         mcpAuthenticate: (serverName: string) => mcpAuthenticateImpl(serverName),
         ...(enableRemoteControlImpl ? { enableRemoteControl: enableRemoteControlImpl } : {}),
@@ -165,7 +156,6 @@ describe("createSession options merging", () => {
     contextUsageCalls = [];
     sessionMessages = [];
     sessionMessagesResult = async () => sessionMessages;
-    liveMessages = [];
     vi.mocked(getSessionMessages).mockClear();
     vi.mocked(forkSession).mockClear();
     initModels = undefined;
@@ -718,37 +708,18 @@ describe("createSession options merging", () => {
   describe("the predicted follow-up prompt", () => {
     const AIR = { _meta: { jetbrains: { air: { version: 1, capabilities: [] } } } };
     const ADVERTISED = { session: { promptSuggestions: {} } };
-    const NEUTRAL = { _meta: { promptSuggestions: { version: 1 } } };
 
     // Claude Code spends a request per turn on a prediction: only a client
     // that gets the prediction has it on.
     it.each<[string, ClientCapabilities, true | undefined]>([
       ["AIR", AIR as ClientCapabilities, true],
       ["a client that advertises session.promptSuggestions", ADVERTISED, true],
-      ["a client of the client-neutral form", NEUTRAL, true],
       ["no other client", {}, undefined],
     ])("asks the SDK for it for %s", async (_, clientCapabilities, asked) => {
       await agent.initialize({ protocolVersion: 1, clientCapabilities });
       await agent.newSession({ cwd: process.cwd(), mcpServers: [] });
 
       expect(capturedOptions!.promptSuggestions).toBe(asked);
-    });
-
-    // The session keeps the prediction state (`PromptSuggestions`) for those
-    // clients only. The client-neutral form gets no prediction for a turn
-    // whose prompt named no request id; the other forms get every turn's.
-    it.each<[string, ClientCapabilities, number | undefined]>([
-      ["AIR", AIR as ClientCapabilities, 1],
-      ["a client that advertises session.promptSuggestions", ADVERTISED, 1],
-      ["a client of the client-neutral form", NEUTRAL, 0],
-      ["no other client", {}, undefined],
-    ])("keeps the prediction state for %s", async (_, clientCapabilities, sent) => {
-      await agent.initialize({ protocolVersion: 1, clientCapabilities });
-      const { sessionId } = await agent.newSession({ cwd: process.cwd(), mcpServers: [] });
-
-      const state = agent.sessions[sessionId]?.promptSuggestions;
-      state?.resultArrived();
-      expect(state?.suggested("Run the tests", false).length).toBe(sent);
     });
 
     it("lets a caller turn it off", async () => {
@@ -788,45 +759,6 @@ describe("createSession options merging", () => {
 
     expect((capturedOptions as Record<string, unknown>)[option]).toBe(own ?? byDefault);
   });
-
-  // v0.108.0 (#1647) sets the MCP delivery next to the predicted follow-up
-  // prompt, and v0.109.0 (#1669) the settings delivery with it, before the
-  // caller's options, which win over all three. Since v0.114.0 (#1741) both
-  // go over stdin to every Claude Code, a CLAUDE_CODE_EXECUTABLE one too.
-  it.each([
-    ["a client of the client-neutral form", { _meta: { promptSuggestions: { version: 1 } } }, true],
-    ["any other client", {}, false],
-  ])(
-    "sets the MCP and settings delivery next to the predicted follow-up prompt of %s",
-    async (_label, clientCapabilities, predicts) => {
-      await agent.initialize({ protocolVersion: 1, clientCapabilities });
-      await agent.newSession({ cwd: process.cwd(), mcpServers: [] });
-      expect(capturedOptions!.promptSuggestions).toBe(predicts ? true : undefined);
-      expect(capturedOptions).toMatchObject({
-        mcpServersDelivery: "initialize",
-        settingsDelivery: "initialize",
-      });
-
-      await agent.newSession({
-        cwd: process.cwd(),
-        mcpServers: [],
-        _meta: {
-          claudeCode: {
-            options: {
-              promptSuggestions: !predicts,
-              mcpServersDelivery: "argv",
-              settingsDelivery: "argv",
-            },
-          },
-        },
-      });
-      expect(capturedOptions).toMatchObject({
-        promptSuggestions: !predicts,
-        mcpServersDelivery: "argv",
-        settingsDelivery: "argv",
-      });
-    },
-  );
 
   it("defaults tools to claude_code preset when not provided", async () => {
     await agent.newSession({
@@ -2076,96 +2008,6 @@ describe("createSession options merging", () => {
         expect(entryMetas(created)).toEqual({
           "claude-sonnet-4-6": undefined,
           "claude-haiku-4-5": undefined,
-        });
-      });
-
-      it("names each model's efforts in the client-neutral form to a client that opts in", async () => {
-        const initialized = await agent.initialize({
-          protocolVersion: 1,
-          clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
-        });
-        expect(initialized._meta?.reasoningEfforts).toEqual({ version: 1 });
-        const neutral = (values: string[], recommended: string) => ({
-          reasoningEfforts: { version: 1, values, recommended },
-        });
-        const neutralExpected = {
-          "claude-sonnet-4-6": neutral(["low", "medium", "high"], "medium"),
-          "claude-haiku-4-5": neutral(["low", "medium"], "medium"),
-        };
-
-        const created = await agent.newSession({ cwd, mcpServers: [] });
-        expect(entryMetas(created)).toEqual(neutralExpected);
-        const set = await agent.setSessionConfigOption({
-          sessionId: created.sessionId,
-          configId: "model",
-          value: "claude-haiku-4-5",
-        });
-        expect(entryMetas(set)).toEqual(neutralExpected);
-      });
-
-      // v0.117.1 (#1816): after a model switch the effort option shows the level that Claude
-      // Code runs. Each model entry keeps its neutral efforts next to it.
-      it("names each model's neutral efforts next to the effort level that Claude Code runs after a switch", async () => {
-        appliedEffort = "low";
-        try {
-          await agent.initialize({
-            protocolVersion: 1,
-            clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
-          });
-          const created = await agent.newSession({ cwd, mcpServers: [] });
-          await agent.setSessionConfigOption({
-            sessionId: created.sessionId,
-            configId: "effort",
-            value: "medium",
-          });
-          const switched = await agent.setSessionConfigOption({
-            sessionId: created.sessionId,
-            configId: "model",
-            value: "claude-haiku-4-5",
-          });
-
-          expect(values(switched).effort).toBe("low");
-          expect(entryMetas(switched)["claude-haiku-4-5"]).toEqual({
-            reasoningEfforts: { version: 1, values: ["low", "medium"], recommended: "medium" },
-          });
-        } finally {
-          appliedEffort = undefined;
-        }
-      });
-
-      // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
-      // to sessionWriterGuard; the client-neutral reasoningEfforts key stays a top-level sibling of jetbrains.
-      it("advertises reasoningEfforts next to the AIR modelList of a client that declares both", async () => {
-        const response = await agent.initialize({
-          protocolVersion: 1,
-          clientCapabilities: {
-            _meta: {
-              reasoningEfforts: { version: 1 },
-              jetbrains: {
-                air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] },
-              },
-            },
-          },
-        });
-        expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
-        expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-          expect.arrayContaining(["sessionWriterGuard", "modelList"]),
-        );
-      });
-
-      // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
-      // subagents (the RFD form, as Alas does); the client-neutral reasoningEfforts stays a top-
-      // level sibling of it.
-      it("advertises reasoningEfforts next to the subagents sessionRead of a client that declares subagents", async () => {
-        const response = await agent.initialize({
-          protocolVersion: 1,
-          clientCapabilities: { subagents: {}, _meta: { reasoningEfforts: { version: 1 } } },
-        });
-        expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
-        expect(response._meta?.sessionRead).toEqual({
-          supported: true,
-          subagents: {},
-          filters: { subagents: {} },
         });
       });
     });
@@ -3438,274 +3280,6 @@ describe("createSession options merging", () => {
         },
       );
 
-      const NEUTRAL_END_CLIENT: ClientCapabilities = { _meta: { loadReplayEnd: { version: 1 } } };
-      const neutralEnd = (notification: SessionNotification) =>
-        (notification.update._meta as any)?.loadReplayEnd;
-
-      it.each([
-        [
-          "the neutral form",
-          NEUTRAL_END_CLIENT,
-          { loadReplayEnd: { id: "load-1" } },
-          { loadReplayEnd: { version: 1, id: "load-1" } },
-        ],
-        [
-          "the neutral form, for a load that names no id",
-          NEUTRAL_END_CLIENT,
-          { loadReplayEnd: { id: 7 } },
-          { loadReplayEnd: { version: 1 } },
-        ],
-        [
-          "both forms",
-          {
-            _meta: {
-              ...LOAD_REPLAY_END_CLIENT._meta,
-              loadReplayEnd: { version: 1 },
-            },
-          } as ClientCapabilities,
-          { loadReplayEnd: { id: "load-1" } },
-          {
-            jetbrains: { air: { version: 1, loadReplayEnd: true } },
-            loadReplayEnd: { version: 1, id: "load-1" },
-          },
-        ],
-      ])(
-        "sends one end event in %s, echoing the load's id",
-        async (_label, clientCapabilities, loadMeta, endMeta) => {
-          sessionMessages = [userMessage("u1", "first")];
-          const updates: SessionNotification[] = [];
-          let atResponse: SessionNotification[] = [];
-          await (
-            await endAgent(updates, undefined, clientCapabilities)
-          )
-            .loadSession({
-              sessionId: "replay-probe",
-              cwd: process.cwd(),
-              mcpServers: [],
-              _meta: loadMeta,
-            })
-            .then(() => (atResponse = [...updates]));
-
-          expect(atResponse.map(({ update }) => update.sessionUpdate)).toEqual([
-            "user_message_chunk",
-            "session_info_update",
-          ]);
-          expect(atResponse.at(-1)).toEqual({
-            sessionId: "replay-probe",
-            update: { sessionUpdate: "session_info_update", _meta: endMeta },
-          });
-          expect(updates.filter(neutralEnd)).toHaveLength(1);
-        },
-      );
-
-      // The end event echoes the load's id only when it is a non-empty string
-      // of at most 256 characters; without one it still ends the replay.
-      it.each([
-        ["an empty id", "", { version: 1 }],
-        ["an id of 257 characters", "x".repeat(257), { version: 1 }],
-        ["an id of 256 characters", "x".repeat(256), { version: 1, id: "x".repeat(256) }],
-      ])("ends the neutral replay of a load that names %s", async (_label, id, end) => {
-        sessionMessages = [userMessage("u1", "first")];
-        const updates: SessionNotification[] = [];
-        const loadAgent = await endAgent(updates, undefined, NEUTRAL_END_CLIENT);
-
-        await loadAgent.loadSession({
-          sessionId: "replay-probe",
-          cwd: process.cwd(),
-          mcpServers: [],
-          _meta: { loadReplayEnd: { id } },
-        });
-        await new Promise((resolve) => setTimeout(resolve, 0));
-
-        expect(updates.filter(neutralEnd).map(neutralEnd)).toEqual([end]);
-      });
-
-      it("ends the neutral replay of a load with an empty history", async () => {
-        sessionMessages = [];
-        const updates: SessionNotification[] = [];
-        let atResponse: SessionNotification[] = [];
-        await (
-          await endAgent(updates, undefined, NEUTRAL_END_CLIENT)
-        )
-          .loadSession({
-            sessionId: "replay-probe",
-            cwd: process.cwd(),
-            mcpServers: [],
-            _meta: { loadReplayEnd: { id: "load-empty" } },
-          })
-          .then(() => (atResponse = [...updates]));
-
-        expect(atResponse).toEqual([
-          {
-            sessionId: "replay-probe",
-            update: {
-              sessionUpdate: "session_info_update",
-              _meta: { loadReplayEnd: { version: 1, id: "load-empty" } },
-            },
-          },
-        ]);
-      });
-
-      // v0.114.0 (#1729) renders a stored session for `_session/read` as a
-      // detached replay. The end event is for a load only: a read gets neither form.
-      it("sends no neutral end event at the end of the detached replay of a session read", async () => {
-        const updates: SessionNotification[] = [];
-        const published: SessionNotification[] = [];
-        const readAgent = await endAgent(updates, undefined, NEUTRAL_END_CLIENT);
-        let ended = false;
-        await (readAgent as any).replaySessionHistory("replay-probe", undefined, undefined, {
-          messages: [userMessage("u1", "first")],
-          transcript: `${process.cwd()}/no-such-replay-probe.jsonl`,
-          publish: async (notification: SessionNotification) => {
-            published.push(notification);
-          },
-          endHistory: () => {
-            ended = true;
-          },
-          signal: new AbortController().signal,
-        });
-
-        expect(ended).toBe(true);
-        expect(published.map(({ update }) => update.sessionUpdate)).toEqual(["user_message_chunk"]);
-        expect(updates).toEqual([]);
-      });
-
-      it("echoes the load's id after the replay of a session that is already live", async () => {
-        const updates: SessionNotification[] = [];
-        const loadAgent = await endAgent(updates, undefined, NEUTRAL_END_CLIENT);
-        const { sessionId } = await loadAgent.newSession({ cwd: process.cwd(), mcpServers: [] });
-        sessionMessages = [userMessage("u1", "first")];
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        updates.length = 0;
-
-        await loadAgent.loadSession({
-          sessionId,
-          cwd: process.cwd(),
-          mcpServers: [],
-          _meta: { loadReplayEnd: { id: "load-2" } },
-        });
-
-        expect(updates.filter(neutralEnd).map(neutralEnd)).toEqual([{ version: 1, id: "load-2" }]);
-      });
-
-      // v0.108.1 (#1653): an MCP-over-ACP server whose local endpoint cannot
-      // open no longer fails the setup of the load: the session starts
-      // without it.
-      it("ends the neutral replay of a load whose MCP-over-ACP server gets no endpoint", async () => {
-        sessionMessages = [userMessage("u1", "first")];
-        const updates: SessionNotification[] = [];
-        const loadAgent = new ClaudeAcpAgent({
-          ...createMockClient(),
-          sessionUpdate: async (notification: SessionNotification) => {
-            updates.push(notification);
-          },
-          mcpServerOverAcp: async () => {
-            throw new Error("listen EPERM");
-          },
-        } as AcpClient);
-        await loadAgent.initialize({ protocolVersion: 1, clientCapabilities: NEUTRAL_END_CLIENT });
-        let atResponse: SessionNotification[] = [];
-
-        await loadAgent
-          .loadSession({
-            sessionId: "replay-probe",
-            cwd: process.cwd(),
-            mcpServers: [{ type: "acp", name: "tools", serverId: "server-1" }],
-            _meta: { loadReplayEnd: { id: "load-5" } },
-          })
-          .then(() => (atResponse = [...updates]));
-
-        expect(capturedOptions!.mcpServers ?? {}).not.toHaveProperty("tools");
-        expect(loadAgent.sessions["replay-probe"].unservedMcpServers).toEqual([
-          { name: "tools", status: "failed", error: "listen EPERM" },
-        ]);
-        expect(atResponse.filter(neutralEnd).map(neutralEnd)).toEqual([
-          { version: 1, id: "load-5" },
-        ]);
-        // The session's reader starts after the response: let it start here,
-        // so that it does not read the next test's stream.
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(updates.filter(neutralEnd)).toHaveLength(1);
-      });
-
-      // v0.108.0 (#1645): a load resolves the MCP servers that the client
-      // serves over the ACP connection before Claude Code starts.
-      it("ends the neutral replay of a load whose MCP server the client serves over ACP", async () => {
-        sessionMessages = [userMessage("u1", "first")];
-        const updates: SessionNotification[] = [];
-        const mcpServerOverAcp = vi.fn(async (server: { name: string }) => ({
-          type: "http" as const,
-          url: `http://127.0.0.1:1/mcp/${server.name}`,
-        }));
-        const loadAgent = new ClaudeAcpAgent({
-          ...createMockClient(),
-          sessionUpdate: async (notification: SessionNotification) => {
-            updates.push(notification);
-          },
-          mcpServerOverAcp,
-        } as AcpClient);
-        await loadAgent.initialize({ protocolVersion: 1, clientCapabilities: NEUTRAL_END_CLIENT });
-        let atResponse: SessionNotification[] = [];
-
-        await loadAgent
-          .loadSession({
-            sessionId: "replay-probe",
-            cwd: process.cwd(),
-            mcpServers: [{ type: "acp", name: "tools", serverId: "server-1" }],
-            _meta: { loadReplayEnd: { id: "load-4" } },
-          })
-          .then(() => (atResponse = [...updates]));
-
-        expect(mcpServerOverAcp).toHaveBeenCalledTimes(1);
-        expect(capturedOptions!.mcpServers?.tools).toEqual({
-          type: "http",
-          url: "http://127.0.0.1:1/mcp/tools",
-        });
-        expect(atResponse.filter(neutralEnd).map(neutralEnd)).toEqual([
-          { version: 1, id: "load-4" },
-        ]);
-        // The session's reader starts after the response: let it start here,
-        // so that it does not read the next test's stream.
-        await new Promise((resolve) => setTimeout(resolve, 0));
-        expect(updates.filter(neutralEnd)).toHaveLength(1);
-      });
-
-      // The reader of a loaded session starts after the response (#1623), so
-      // what Claude Code sends before the first prompt follows the end event.
-      it("ends the neutral replay before the live output of a loaded session", async () => {
-        sessionMessages = [userMessage("u1", "first")];
-        liveMessages = [
-          {
-            type: "assistant",
-            parent_tool_use_id: null,
-            uuid: "00000000-0000-4000-8000-00000000c001",
-            session_id: "replay-probe",
-            message: {
-              id: "msg_live",
-              role: "assistant",
-              model: "claude-sonnet-4-6",
-              content: [{ type: "text", text: "Live" }],
-              usage: { input_tokens: 1, output_tokens: 1 },
-            },
-          },
-        ];
-        const updates: SessionNotification[] = [];
-        const loadAgent = await endAgent(updates, undefined, NEUTRAL_END_CLIENT);
-
-        await loadAgent.loadSession({
-          sessionId: "replay-probe",
-          cwd: process.cwd(),
-          mcpServers: [],
-          _meta: { loadReplayEnd: { id: "load-3" } },
-        });
-        const isLive = ({ update }: SessionNotification) =>
-          update.sessionUpdate === "agent_message_chunk";
-        await vi.waitFor(() => expect(updates.some(isLive)).toBe(true));
-
-        expect(updates.filter(neutralEnd).map(neutralEnd)).toEqual([{ version: 1, id: "load-3" }]);
-        expect(updates.findIndex(neutralEnd)).toBeLessThan(updates.findIndex(isLive));
-      });
-
       it("sends the end event for an empty history", async () => {
         sessionMessages = [];
         const updates: SessionNotification[] = [];
@@ -3765,46 +3339,6 @@ describe("createSession options merging", () => {
 
         expect(updates.length).toBeLessThan(3);
         expect(updates.some(isEnd)).toBe(false);
-      });
-
-      it("sends no neutral end event when the CLI start fails part way through the replay", async () => {
-        let failInit!: () => void;
-        initGate = new Promise((resolve) => (failInit = resolve));
-        initError = new Error("Claude Code process exited with code 1");
-        sessionMessages = [
-          userMessage("u1", "first"),
-          userMessage("u2", "second"),
-          userMessage("u3", "third"),
-        ];
-        const updates: SessionNotification[] = [];
-        let releaseClient!: () => void;
-        const clientGate = new Promise<void>((resolve) => (releaseClient = resolve));
-        const loading = (
-          await endAgent(
-            updates,
-            async (notification) => {
-              updates.push(notification);
-              await clientGate;
-            },
-            NEUTRAL_END_CLIENT,
-          )
-        ).loadSession({
-          sessionId: "replay-probe",
-          cwd: process.cwd(),
-          mcpServers: [],
-          _meta: { loadReplayEnd: { id: "load-stopped" } },
-        });
-        const failed = expect(loading).rejects.toThrow("exited with code 1");
-
-        await vi.waitFor(() => expect(updates).toHaveLength(1));
-        failInit();
-        await vi.waitFor(() => expect(closeSpy).toHaveBeenCalled());
-        releaseClient();
-        await failed;
-        for (let i = 0; i < 5; i++) await new Promise((resolve) => setImmediate(resolve));
-
-        expect(updates.length).toBeLessThan(3);
-        expect(updates.some(neutralEnd)).toBe(false);
       });
 
       it("sends no end event when the replay fails", async () => {
