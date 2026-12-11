@@ -13414,6 +13414,103 @@ describe("stop reason propagation", () => {
       expect(JSON.stringify(updates)).not.toContain("could not complete");
     });
 
+    // #1610 puts the rate limit on the JSON-RPC error data, which a client
+    // of the typed lane never gets; the record carries it instead.
+    it("carries the turn's rate limit on a rate-limit failure", async () => {
+      const { agent } = await neutralAgent();
+      const rateLimit = { status: "rejected", resetsAt: 1700000000, rateLimitType: "five_hour" };
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: rateLimit,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("rate_limit", "Rate limited."),
+        failedResult("Rate limited."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect(response.stopReason).toBe("end_turn");
+      expect(neutralFromMeta(response._meta)).toMatchObject({ kind: "rate_limited", rateLimit });
+    });
+
+    // The record carries the rate_limit_event info as Claude Code reports it,
+    // the overage fields included, not only its status and reset time.
+    it("carries the whole rate limit info, overage fields included", async () => {
+      const { agent } = await neutralAgent();
+      const rateLimit = {
+        status: "rejected",
+        resetsAt: 1700000000,
+        rateLimitType: "seven_day",
+        utilization: 1,
+        overageStatus: "rejected",
+        overageResetsAt: 1700003600,
+        isUsingOverage: false,
+      };
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: rateLimit,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("rate_limit", "Rate limited."),
+        failedResult("Rate limited."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect((neutralFromMeta(response._meta) as any)?.rateLimit).toEqual(rateLimit);
+    });
+
+    // The record carries the info of the turn's latest rate_limit_event, as the
+    // field's doc says: not the first one the turn saw, and also one that came
+    // after the assistant error, before the result that ends the turn.
+    it("carries the latest rate limit info of the turn, also one after its assistant error", async () => {
+      const { agent } = await neutralAgent();
+      const latest = { status: "rejected", resetsAt: 1700007200, rateLimitType: "five_hour" };
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: { status: "allowed_warning", resetsAt: 1700000000 },
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("rate_limit", "Rate limited."),
+        {
+          type: "rate_limit_event",
+          rate_limit_info: latest,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        failedResult("Rate limited."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect((neutralFromMeta(response._meta) as any)?.rateLimit).toEqual(latest);
+    });
+
+    it("sends no rate limit on a failure that is not one", async () => {
+      const { agent } = await neutralAgent();
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: { status: "allowed_warning", resetsAt: 1700000000 },
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("server_error", "Claude could not complete the request."),
+        failedResult("Claude could not complete the request."),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect(neutralFromMeta(response._meta)).not.toHaveProperty("rateLimit");
+    });
+
     it("takes a later integer version of the opt-in and answers with version 1", async () => {
       const { agent, initialized } = await neutralAgent({
         _meta: { sessionFailure: { version: 2 } },
