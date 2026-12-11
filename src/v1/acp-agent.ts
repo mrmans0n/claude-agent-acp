@@ -230,7 +230,12 @@ import {
   startMcpServerAuthentication as startSharedMcpServerAuthentication,
   supportsMcpOAuth,
 } from "../mcp-oauth.js";
-import { forkSession } from "../fork-session.js";
+import {
+  clientOptsIntoNeutralForkPoint,
+  forkSession,
+  NEUTRAL_FORK_POINT_KEY,
+  neutralForkPointCapability,
+} from "../fork-session.js";
 import {
   anchoredForkCursorUpdate,
   endCursorUpdate,
@@ -2086,6 +2091,10 @@ export class ClaudeAcpAgent {
           ...(clientRequestsContextUsage(this.clientCapabilities)
             ? { contextUsage: { supported: true } }
             : {}),
+          // The v2 agent advertises it too (`v2/agent.ts`).
+          ...(clientOptsIntoNeutralForkPoint(this.clientCapabilities)
+            ? { [NEUTRAL_FORK_POINT_KEY]: neutralForkPointCapability() }
+            : {}),
         }),
       ),
     };
@@ -2240,10 +2249,11 @@ export class ClaudeAcpAgent {
     // the next prompt, so the copy can record a mode that the user has left.
     const sourcePermissionMode = source?.modes.currentModeId as PermissionMode | undefined;
     const sourcePrePlanMode = source?.prePlanMode;
-    const { sessionId } = await forkSession(params, {
+    const { sessionId, _meta: forkMeta } = await forkSession(params, {
       liveMessageIdToUuid: source?.messageIdToUuid,
       logger: this.logger,
       messageIdForGrouping,
+      neutralForkPoint: clientOptsIntoNeutralForkPoint(this.clientCapabilities),
     });
     // The fork row can lack `forkedFrom`: the scan reads it from the first
     // 64 KB of the transcript only. So the fork is held back by its id too.
@@ -2266,7 +2276,8 @@ export class ClaudeAcpAgent {
       if (fork?.modes.currentModeId === "plan") fork.prePlanMode = sourcePrePlanMode;
       const { modes, configOptions } = await this.withInitialConfigOptions(created, initial);
       this.afterSetupResponse(sessionId, params.mcpServers ?? []);
-      return { sessionId, modes, configOptions };
+      // `_meta.forkPoint` tells a client of the neutral fork point which message the fork ends at.
+      return { sessionId, modes, configOptions, ...(forkMeta ? { _meta: forkMeta } : {}) };
     });
   }
 

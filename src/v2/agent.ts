@@ -41,7 +41,12 @@ import { AnnouncedChildren, restrictedChild } from "../acp-subagents.js";
 import { claudeCliPath, cliDelivery } from "../claude-cli.js";
 import { clientSystemPrompt, sessionSystemPrompt } from "../client-system-prompt.js";
 import type { ElicitationSupport } from "../elicitation.js";
-import { forkSession } from "../fork-session.js";
+import {
+  clientOptsIntoNeutralForkPoint,
+  forkSession,
+  NEUTRAL_FORK_POINT_KEY,
+  neutralForkPointCapability,
+} from "../fork-session.js";
 import {
   parseProviderModelsRequest,
   PROVIDER_MODELS_METHOD,
@@ -533,8 +538,12 @@ class V2Agent implements AgentHandle, SessionConnection {
     };
     const { authMethods, auth, _meta } = this.auth.initialize(request.capabilities);
     const airMeta = airInitializeMeta(this.air, ...this.sessionIndex.capabilities());
+    // The client-neutral fork point, as on v1, for a client that opts in.
+    const meta = clientOptsIntoNeutralForkPoint(request.capabilities)
+      ? { ...airMeta, [NEUTRAL_FORK_POINT_KEY]: neutralForkPointCapability() }
+      : airMeta;
     return {
-      _meta: { ...airMeta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY },
+      _meta: { ...meta, sessionRead: SESSION_READ_SUBAGENTS_CAPABILITY },
       protocolVersion: v2.PROTOCOL_VERSION,
       info: { name: packageJson.name, title: "Claude Agent", version: packageJson.version },
       capabilities: {
@@ -634,9 +643,10 @@ class V2Agent implements AgentHandle, SessionConnection {
     const source = this.sessions.get(params.sessionId)?.config;
     const permissionMode = source?.currentMode() as PermissionMode | undefined;
     const prePlanMode = source?.prePlanMode();
-    const { sessionId } = await forkSession(v1ForkSessionRequest(params), {
+    const { sessionId, _meta: forkMeta } = await forkSession(v1ForkSessionRequest(params), {
       logger: this.logger,
       messageIdForGrouping,
+      neutralForkPoint: clientOptsIntoNeutralForkPoint(this.clientCapabilities),
     });
     this.sessionIndex.onForkCreated(params.sessionId, sessionId);
     const session = await this.startSession(sessionId, params, sessionId, undefined, {
@@ -645,7 +655,12 @@ class V2Agent implements AgentHandle, SessionConnection {
     session.config.keepPrePlanMode(prePlanMode);
     // The entries are the fork's: only the copy gave it its id.
     await session.setInitialConfigOptions(initial.map((entry) => ({ ...entry, sessionId })));
-    const response = { sessionId, ...(await this.setupFields(session)) };
+    // `_meta.forkPoint` tells a client of the neutral fork point which message the fork ends at.
+    const response = {
+      sessionId,
+      ...(await this.setupFields(session)),
+      ...(forkMeta ? { _meta: forkMeta } : {}),
+    };
     this.afterSetup(session, params);
     return response;
   }
