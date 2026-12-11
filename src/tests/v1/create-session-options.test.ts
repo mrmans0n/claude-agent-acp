@@ -60,6 +60,8 @@ let initPid: number | undefined;
 /** The query's `enableRemoteControl`; left off the query when unset. */
 let enableRemoteControlImpl:
   ((enabled: boolean, name?: string) => Promise<{ session_url?: string }>) | undefined;
+/** Claude Code's `applied.effort` in its `get_settings` answer; none when unset. */
+let appliedEffort: string | undefined;
 vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
   const actual = await vi.importActual<typeof import("@anthropic-ai/claude-agent-sdk")>(
     "@anthropic-ai/claude-agent-sdk",
@@ -105,7 +107,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
           contextUsageCalls.push(opts);
           return contextUsageResult ? contextUsageResult() : Promise.resolve(DEFAULT_CONTEXT_USAGE);
         },
-        getSettings: async () => ({ applied: {}, errors: settingsErrors }),
+        getSettings: async () => ({
+          applied: appliedEffort ? { effort: appliedEffort } : {},
+          errors: settingsErrors,
+        }),
         mcpServerStatus: () => mcpServerStatusResult(),
         mcpAuthenticate: (serverName: string) => mcpAuthenticateImpl(serverName),
         ...(enableRemoteControlImpl ? { enableRemoteControl: enableRemoteControlImpl } : {}),
@@ -2096,6 +2101,36 @@ describe("createSession options merging", () => {
           value: "claude-haiku-4-5",
         });
         expect(entryMetas(set)).toEqual(neutralExpected);
+      });
+
+      // v0.117.1 (#1816): after a model switch the effort option shows the level that Claude
+      // Code runs. Each model entry keeps its neutral efforts next to it.
+      it("names each model's neutral efforts next to the effort level that Claude Code runs after a switch", async () => {
+        appliedEffort = "low";
+        try {
+          await agent.initialize({
+            protocolVersion: 1,
+            clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
+          });
+          const created = await agent.newSession({ cwd, mcpServers: [] });
+          await agent.setSessionConfigOption({
+            sessionId: created.sessionId,
+            configId: "effort",
+            value: "medium",
+          });
+          const switched = await agent.setSessionConfigOption({
+            sessionId: created.sessionId,
+            configId: "model",
+            value: "claude-haiku-4-5",
+          });
+
+          expect(values(switched).effort).toBe("low");
+          expect(entryMetas(switched)["claude-haiku-4-5"]).toEqual({
+            reasoningEfforts: { version: 1, values: ["low", "medium"], recommended: "medium" },
+          });
+        } finally {
+          appliedEffort = undefined;
+        }
       });
 
       // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next

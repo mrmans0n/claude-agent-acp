@@ -30,6 +30,7 @@ export type ClaudeFailureKind =
   | "bad_request"
   | "budget_exhausted"
   | "context_exhausted"
+  | "forbidden"
   | "internal_error"
   | "overloaded"
   | "provider_error"
@@ -103,6 +104,8 @@ const AIR_FAILURE_POLICY: Record<
   {
     category: AirSessionFailureCategory;
     actions: AirSessionFailureAction[];
+    /** The record's `reason`, unless the failure states its own. */
+    reason?: string;
     fallbackTitle: string;
   }
 > = {
@@ -139,6 +142,13 @@ const AIR_FAILURE_POLICY: Record<
     category: "limit",
     actions: ["new_session"],
     fallbackTitle: "This Claude turn reached its configured limit.",
+  },
+  // A 403 that signing in again cannot fix (see `isForbidden`).
+  forbidden: {
+    category: "service",
+    actions: ["retry"],
+    reason: "forbidden",
+    fallbackTitle: "The request to Claude was refused.",
   },
   internal_error: {
     category: "service",
@@ -398,6 +408,7 @@ export class SessionFailureController {
     if (!this.form || !this.isCurrent()) return undefined;
     const policy = AIR_FAILURE_POLICY[kind];
     const title = failureOptions.title || policy.fallbackTitle;
+    const reason = failureOptions.reason ?? policy.reason;
     if (kind === "advisory") {
       const id =
         this.state.lastNotice?.title === title
@@ -433,7 +444,7 @@ export class SessionFailureController {
       severity: failureOptions.severity ?? "error",
       title,
       ...(failureOptions.details ? { details: failureOptions.details } : {}),
-      ...(failureOptions.reason ? { reason: failureOptions.reason } : {}),
+      ...(reason ? { reason } : {}),
       ...(failureOptions.rateLimit ? { rateLimit: failureOptions.rateLimit } : {}),
       actions: failureOptions.severity === "warning" ? [] : policy.actions,
       recoveryPolicy: sessionFailureRecoveryPolicy(
@@ -562,11 +573,34 @@ export function apiRetryWarning(message: ApiRetryWarningInput): {
   return { title, details: `${apiRetryCause(message)} Next attempt ${delay}.` };
 }
 
+/** How a failed request was answered: its HTTP status, and Claude Code's text for the failure. */
+type FailedResponse = { status?: number | null; text?: string };
+
+/**
+ * Whether the request was refused for something other than the sign-in. Claude
+ * Code reports `authentication_failed` for a 403 as for a 401. But a 403 also
+ * comes from a firewall in front of the API, such as Cloudflare's "Attention
+ * Required!" page, and from the access rules of a gateway or a cloud provider,
+ * and these refuse the request after a new sign-in too. A new sign-in fixes
+ * only the 403 of a revoked token, which Claude Code's text names ("OAuth token
+ * revoked. Please log in again or contact your administrator.").
+ */
+function isForbidden(
+  errorKind: SDKAssistantMessageError | undefined,
+  { status, text }: FailedResponse,
+): boolean {
+  return (
+    errorKind === "authentication_failed" && status === 403 && !/\brevoked\b/i.test(text ?? "")
+  );
+}
+
 export function providerFailureCategory(
   errorKind?: SDKAssistantMessageError,
   isUsageLimit = false,
+  response: FailedResponse = {},
 ): ClaudeFailureKind {
   if (isUsageLimit) return "quota_exhausted";
+  if (isForbidden(errorKind, response)) return "forbidden";
   switch (errorKind) {
     case "authentication_failed":
     case "oauth_org_not_allowed":

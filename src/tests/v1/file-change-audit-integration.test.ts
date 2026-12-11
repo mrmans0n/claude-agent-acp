@@ -550,6 +550,24 @@ describe("native file-change report integration", () => {
       await agent.dispose();
     });
 
+    // v0.117.1 (#1824) refuses a typed /clear before a turn starts. Its request gets no
+    // report, and the next prompt of the session reports its own change.
+    it("sends no report for a /clear that the adapter refuses, and reports the next prompt", async () => {
+      const updates: SessionNotification[] = [];
+      const { agent, sessionId } = await createAgent(updates, neutralCapabilities);
+
+      await expect(
+        agent.prompt(neutralPrompt(sessionId, "request-clear", "/clear")),
+      ).rejects.toMatchObject({ code: -32600 });
+      expect(reportsByForm(updates)).toEqual([]);
+
+      await agent.prompt(neutralPrompt(sessionId, "request-after-clear"));
+      expect(reportsByForm(updates)).toEqual([
+        { agentFileChangeReport: reportedChange("request-after-clear", ["src/changed.ts"]) },
+      ]);
+      await agent.dispose();
+    });
+
     // session/load sets up the reporter in the negotiated form, as session/new does.
     it("reports at top level on the first prompt of a loaded session", async () => {
       const updates: SessionNotification[] = [];

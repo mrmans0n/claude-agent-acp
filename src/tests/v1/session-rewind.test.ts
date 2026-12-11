@@ -347,16 +347,21 @@ describe("_session/rewind on v1", { timeout: 10_000 }, () => {
       ]);
     });
 
-    it("is fork alone in a session whose context was cleared, in a replay and live", async () => {
-      const sessionId = await start();
-      agent.sessions[sessionId]!.claudeSessionId = "another-session";
+    // v0.117.1 (#1825) removed the accepted-plan context restart, and with it the one
+    // exception to rewind on a cursor before a message besides compaction: a session whose
+    // context was cleared. A client of the neutral form gets rewind on every such cursor,
+    // in a replay and live.
+    it("puts rewind on every cursor before a message of a client of the neutral form, in a replay and live", async () => {
+      const sessionId = await start(NEUTRAL_REWIND_CLIENT);
       updates.length = 0;
       await (agent as any).replaySessionHistory(sessionId);
       await prompt(sessionId, "first");
       await prompt(sessionId, "second");
 
       // Two from the replay, two live prompts.
-      expect(cursorsOf().map(([, capabilities]) => capabilities)).toEqual(Array(4).fill(["fork"]));
+      expect(cursorsOf().map(([, capabilities]) => capabilities)).toEqual(
+        Array(4).fill(["fork", "rewind"]),
+      );
     });
   });
 
@@ -796,16 +801,10 @@ describe("_session/rewind on v1", { timeout: 10_000 }, () => {
       expect(queries).toHaveLength(1);
     });
 
-    it.each([
-      [
-        "backgroundWork",
-        (session: any) => session.liveBackgroundTasks.set("task", { isSubagent: true }),
-      ],
-      ["clearedContext", (session: any) => (session.claudeSessionId = "another-session")],
-    ])("answers %s without replacing the query", async (reason, arrange) => {
+    it("answers backgroundWork without replacing the query", async () => {
       const sessionId = await start();
-      arrange(agent.sessions[sessionId]);
-      expect(await rewind(sessionId)).toEqual({ rewound: false, reason });
+      agent.sessions[sessionId]!.liveBackgroundTasks.set("task", { isSubagent: true } as any);
+      expect(await rewind(sessionId)).toEqual({ rewound: false, reason: "backgroundWork" });
       expect(queries).toHaveLength(1);
       expect(queries[0]!.close).not.toHaveBeenCalled();
     });
