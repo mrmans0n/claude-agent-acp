@@ -16412,6 +16412,67 @@ describe("skill commands in available_commands_update", () => {
     );
   });
 
+  // Any integer version of at least 1 opts in, and the initialize response
+  // advertises nothing to any other declaration.
+  it.each([true, "1", [1], null, {}, { version: 0 }, { version: 1.5 }, { version: "1" }])(
+    "advertises no loadReplayEnd to a client whose opt-in is %j, and loadReplayEnd for version 2",
+    async (declaration) => {
+      const initialize = (value: unknown) =>
+        new ClaudeAcpAgent({} as unknown as AcpClient, {
+          log: () => {},
+          error: () => {},
+        }).initialize({
+          protocolVersion: 1,
+          clientCapabilities: { _meta: { loadReplayEnd: value } } as any,
+        });
+
+      expect((await initialize(declaration))._meta?.loadReplayEnd).toBeUndefined();
+      expect((await initialize({ version: 2 }))._meta?.loadReplayEnd).toEqual({ version: 1 });
+    },
+  );
+
+  // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+  // to sessionWriterGuard; the client-neutral loadReplayEnd key stays a top-level sibling of jetbrains.
+  it("advertises loadReplayEnd next to the AIR modelList of a client that declares both", async () => {
+    const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    }).initialize({
+      protocolVersion: 1,
+      clientCapabilities: {
+        _meta: {
+          loadReplayEnd: { version: 1 },
+          jetbrains: { air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] } },
+        },
+      },
+    });
+
+    expect(response._meta?.loadReplayEnd).toEqual({ version: 1 });
+    expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+      expect.arrayContaining(["sessionWriterGuard", "modelList"]),
+    );
+  });
+
+  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+  // subagents (the RFD form, as Alas does); the client-neutral loadReplayEnd stays a top-level
+  // sibling of it.
+  it("advertises loadReplayEnd next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
+    const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    }).initialize({
+      protocolVersion: 1,
+      clientCapabilities: { subagents: {}, _meta: { loadReplayEnd: { version: 1 } } },
+    });
+
+    expect(response._meta?.loadReplayEnd).toEqual({ version: 1 });
+    expect(response._meta?.sessionRead).toEqual({
+      supported: true,
+      subagents: {},
+      filters: { subagents: {} },
+    });
+  });
+
   it("marks a skill in the client-neutral form for a client that opts in", async () => {
     const neutral = await advertisedCommands({ _meta: { commandPresentation: { version: 1 } } });
     expect(neutral.find((c) => c.name === "review")?._meta).toEqual({
@@ -17084,6 +17145,7 @@ describe("logout", () => {
     "questionCustomAnswer",
     "recommendedConfigValue",
     "commandPresentation",
+    "loadReplayEnd",
   ])("client-neutral %s advert", (key) => {
     it("advertises version 1 to a client that opts in with any version, with no AIR key", async () => {
       const response = await createMockAgent().initialize({
