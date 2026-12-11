@@ -21,7 +21,6 @@
  * `ACP_SCENARIO_BASELINE_DIR=<dir>`. Then copy `<dir>/plain` and `<dir>/zed`
  * to `src/tests/acp-scenarios/origin-main/`.
  */
-import type { SessionNotification } from "@agentclientprotocol/sdk/unstable";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as fs from "node:fs";
 import * as os from "node:os";
@@ -1029,6 +1028,25 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       );
     });
 
+    // Only an object whose `version` is an integer of at least 1 opts in, and the
+    // initialize response advertises nothing to any other declaration.
+    it.each([true, "1", [1], null, {}, { version: 0 }, { version: 1.5 }, { version: "1" }])(
+      "advertises no diffPatch to a client whose opt-in is %j, and diffPatch for version 2",
+      async (declaration) => {
+        const initialize = (value: unknown) =>
+          new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
+            protocolVersion: 1,
+            clientCapabilities: { _meta: { diffPatch: value } } as any,
+          });
+
+        expect((await initialize(declaration))._meta?.diffPatch).toBeUndefined();
+        expect((await initialize({ version: 2 }))._meta?.diffPatch).toEqual({
+          version: 1,
+          format: "git_patch",
+        });
+      },
+    );
+
     it("advertises the git patch format only to a client that opts in", async () => {
       expect(initializeMeta(await runNeutral("session-setup")).diffPatch).toEqual({
         version: 1,
@@ -1352,10 +1370,11 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       ]);
     });
 
-    // v0.108.0 (#1627): Claude Code's showClearContextOnPlanAccept setting
-    // decides whether the request offers clearing the context. The plan file
-    // goes with the request either way.
-    it("adds the plan file to the request with and without Claude Code's clear-context setting", async () => {
+    // v0.117.1 (#1825): the request offers no clear-context option, even with
+    // Claude Code's showClearContextOnPlanAccept setting on (since v0.108.0,
+    // #1627, the setting had decided). The plan file goes with the request
+    // with the setting on or off.
+    it("adds the plan file to the request, which offers no clear-context option whatever Claude Code's setting says", async () => {
       const planFile = {
         version: 1,
         planId: "plan-mode:toolu_plan",
@@ -1378,9 +1397,8 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
         }),
       );
 
-      expect(clearOptions(off)).toEqual([]);
-      expect(clearOptions(on)).not.toEqual([]);
       for (const request of [off, on]) {
+        expect(clearOptions(request)).toEqual([]);
         expect(request.toolCall._meta.planFile).toEqual(planFile);
         expect(request.toolCall.rawInput).toEqual({ plan, planFilePath: planFile.path });
       }
@@ -1442,63 +1460,6 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
           plan: { type: "markdown", planId: "plan-mode:toolu_r_plan", content: plan },
         },
       ]);
-    });
-
-    it("links a plan approved with clearing the context to its review", async () => {
-      const sent: SessionNotification[] = [];
-      const agent = new Agent({
-        sessionUpdate: async (notification: SessionNotification) => {
-          sent.push(notification);
-        },
-      });
-      await agent.initialize({
-        protocolVersion: 1,
-        clientCapabilities: { plan: {}, _meta: { planFile: { version: 1 } } },
-      });
-      const session = (fields: Record<string, unknown>) => ({
-        cwd: "/test",
-        models: { currentModelId: "default", availableModels: [] },
-        currentAgent: "default",
-        accumulatedUsage: {},
-        accumulatedModelUsage: {},
-        fastModeEnabled: false,
-        ultracodeEnabled: false,
-        configOptions: [],
-        contextWindowSize: 200_000,
-        input: { push: vi.fn() },
-        ...fields,
-      });
-      const turn = { settled: false, promptUuid: "00000000-0000-4000-8000-00000000f201" };
-      const old = session({ activeTurn: turn, turnQueue: [turn] });
-      agent.sessions["plan-session"] = old;
-      // The agent's own clear-context path, without a Claude Code process.
-      vi.spyOn(agent, "closeQueryStream").mockImplementation(() => {});
-      vi.spyOn(agent, "ensureConsumer").mockImplementation(() => {});
-      // v0.113.0 (#1523): the restart's last step, next to the plan link, also spends the
-      // fresh query's Remote Control startup request.
-      const connectRemoteControl = vi
-        .spyOn(agent, "connectRemoteControlAtStartup")
-        .mockResolvedValue(undefined);
-      vi.spyOn(agent, "createSession").mockImplementation(async (...args: unknown[]) => {
-        const { publicSessionId } = args[1] as { publicSessionId: string };
-        agent.sessions[publicSessionId] = session({});
-      });
-
-      await agent.exitPlan.restart("plan-session", old, {
-        toolUseId: "toolu_plan",
-        plan,
-        mode: "auto",
-      });
-
-      expect(
-        sent.map(({ update }) => update).filter((update) => update.sessionUpdate === "plan_update"),
-      ).toEqual([
-        {
-          sessionUpdate: "plan_update",
-          plan: { type: "markdown", planId: "plan-mode:toolu_plan", content: plan },
-        },
-      ]);
-      expect(connectRemoteControl.mock.calls).toEqual([["plan-session"]]);
     });
 
     it("sends only the neutral form to a client that also declares the AIR planFile", async () => {
