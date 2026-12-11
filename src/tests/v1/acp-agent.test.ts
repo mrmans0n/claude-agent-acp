@@ -50,6 +50,7 @@ import type { AcpClient } from "../../acp-client.js";
 import type { UnservedMcpServer } from "../../mcp-servers.js";
 import type { SDKMessageFilter } from "../../new-session-meta.js";
 import { SessionTitles } from "../../session-titles.js";
+import { gatewayAuthStatus, notLoggedInAuthStatus } from "../../auth-status.js";
 import { SessionBackgroundWork } from "../../v1/background-work.js";
 import {
   formatUsageResponse,
@@ -66,6 +67,7 @@ import {
   transcriptCompactBoundary,
   transcriptCompactSummary,
   transcriptUser,
+  usageRead,
   writeTranscript,
 } from "../helpers.js";
 import { acpProtocolRouter } from "../../serve.js";
@@ -3424,7 +3426,7 @@ describe("meta messages from other agents, sessions and channels", () => {
 
   it("isReplayHiddenMetaMessage matches only meta messages with an inter-agent origin", () => {
     expect(isReplayHiddenMetaMessage(peerMessage)).toBe(true);
-    for (const kind of ["channel", "observer", "observer-activity", "slack-ping"]) {
+    for (const kind of ["channel", "observer", "observer-activity", "slack-ping", "voice-call"]) {
       expect(isReplayHiddenMetaMessage({ ...peerMessage, origin: { kind } })).toBe(true);
     }
     // Not meta: an un-framed message persisted as a normal user turn.
@@ -5344,6 +5346,25 @@ describe("escape markdown", () => {
     escaped = markdownEscape(text);
     expect(escaped).toEqual("````\nfor example:\n```markdown\nHello *world*!\n```\n````");
   });
+
+  it.each([
+    ["adds the info string", "a.ts", "console", "```console\na.ts\n```"],
+    [
+      "lengthens a fence with an info string",
+      "```tasks\nnot done\n```",
+      "console",
+      "````console\n```tasks\nnot done\n```\n````",
+    ],
+    [
+      "counts a fence indented by up to three spaces",
+      "a\n   ````\nb",
+      "",
+      "`````\na\n   ````\nb\n`````",
+    ],
+    ["ignores a fence indented by four spaces", "a\n    ````\nb", "", "```\na\n    ````\nb\n```"],
+  ])("%s", (_name, text, info, expected) => {
+    expect(markdownEscape(text, info)).toEqual(expected);
+  });
 });
 
 describe("request validation", () => {
@@ -6429,9 +6450,9 @@ describe("permission request cancellation", () => {
   // v0.108.0 (#1627): Claude Code's setting decides whether the request
   // offers clearing the context. The neutral presentation record does not
   // change with the options.
-  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-  // to sessionRewind; the client-neutral permissionPresentation and questionCustomAnswer key stays a top-level sibling of jetbrains.
-  it("advertises permissionPresentation and questionCustomAnswer next to the AIR sessionWriterGuard of a client that declares both", async () => {
+  // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+  // to sessionWriterGuard; the client-neutral permissionPresentation and questionCustomAnswer key stays a top-level sibling of jetbrains.
+  it("advertises permissionPresentation and questionCustomAnswer next to the AIR modelList of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -6449,7 +6470,7 @@ describe("permission request cancellation", () => {
     expect(response._meta?.permissionPresentation).toEqual({ version: 1 });
     expect(response._meta?.questionCustomAnswer).toEqual({ version: 1 });
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      expect.arrayContaining(["sessionWriterGuard", "modelList"]),
     );
   });
 
@@ -10346,6 +10367,145 @@ describe("subagent permission attribution (issue #851)", () => {
     });
   });
 
+  /**
+   * The frames that Claude Code 2.1.337 sends when a background child ends
+   * its turn while its own background Bash runs, and wakes when the Bash
+   * ends: that first end is a plain `completed` end.
+   */
+  it("keeps a child that waits on its own background command live in one session", async () => {
+    const frame = (subtype: string, fields: Record<string, unknown>) => ({
+      type: "system",
+      subtype,
+      ...fields,
+      uuid: randomUUID(),
+      session_id: "test-session",
+    });
+    const agentTask = (runId: string) => ({
+      task_id: "agent-42",
+      run_id: runId,
+      task_type: "local_agent",
+      subagent_type: "general-purpose",
+      description: "Run slow background command",
+    });
+    const shellTask = {
+      task_id: "bash-1",
+      run_id: "run-bash",
+      task_type: "local_bash",
+      description: "slow child command",
+      parent_task_id: "agent-42",
+    };
+    const childText = (text: string) => ({
+      type: "assistant",
+      parent_tool_use_id: "toolu_parent",
+      uuid: randomUUID(),
+      session_id: "test-session",
+      message: {
+        id: randomUUID(),
+        role: "assistant",
+        model: "claude-opus-5",
+        content: [{ type: "text", text }],
+      },
+    });
+    const ends = (runId: string, extra: Record<string, unknown>) => [
+      frame("task_updated", { task_id: "agent-42", run_id: runId, patch: { status: "completed" } }),
+      frame("task_notification", {
+        task_id: "agent-42",
+        run_id: runId,
+        tool_use_id: "toolu_parent",
+        status: "completed",
+        output_file: "/tmp/agent-42.output",
+        ...extra,
+      }),
+    ];
+    const updates: AcpSessionNotification[] = [];
+    const agent = new ClaudeAcpAgent(
+      {
+        sessionUpdate: async (update: AcpSessionNotification) => {
+          updates.push(update);
+        },
+      } as unknown as AcpClient,
+      { log: () => {}, error: () => {} },
+    );
+    await agent.initialize({ protocolVersion: 1, clientCapabilities: AIR_NATIVE_SUBAGENTS });
+    injectGeneratorSession(
+      agent,
+      makeGenerator([
+        rootToolUse("toolu_parent", "Agent", {
+          description: "Run slow background command",
+          prompt: "Run the slow command",
+          subagent_type: "general-purpose",
+          run_in_background: true,
+        }),
+        frame("background_tasks_changed", { tasks: [agentTask("run-1")] }),
+        frame("task_started", {
+          ...agentTask("run-1"),
+          tool_use_id: "toolu_parent",
+          is_backgrounded: true,
+          prompt: "Run the slow command",
+        }),
+        childText("Started the slow command; waiting for it."),
+        frame("background_tasks_changed", { tasks: [agentTask("run-1"), shellTask] }),
+        frame("task_started", {
+          ...shellTask,
+          owned_by_subagent: true,
+          tool_use_id: "toolu_child_bash",
+          is_backgrounded: true,
+        }),
+        ...ends("run-1", { summary: "Started the slow command; waiting for it." }),
+        frame("background_tasks_changed", { tasks: [shellTask] }),
+        // The Bash ends; Claude Code runs the child again under its agent id.
+        frame("task_updated", {
+          task_id: "bash-1",
+          run_id: "run-bash",
+          patch: { status: "completed" },
+        }),
+        frame("task_notification", {
+          task_id: "bash-1",
+          run_id: "run-bash",
+          owned_by_subagent: true,
+          tool_use_id: "toolu_child_bash",
+          status: "completed",
+          output_file: "/tmp/bash-1.output",
+          summary: 'Background command "slow child command" completed (exit code 0)',
+        }),
+        frame("background_tasks_changed", { tasks: [] }),
+        frame("background_tasks_changed", { tasks: [agentTask("run-2")] }),
+        frame("task_started", {
+          ...agentTask("run-2"),
+          tool_use_id: "toolu_parent",
+          is_backgrounded: true,
+        }),
+        childText("FINAL REPORT"),
+        ...ends("run-2", { summary: "FINAL REPORT", summary_is_report: true }),
+        frame("background_tasks_changed", { tasks: [] }),
+        successResult(),
+      ]),
+    );
+
+    await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+
+    expect(
+      updates.flatMap(({ sessionId, update }) =>
+        update.sessionUpdate === "subagent_spawned" ||
+        update.sessionUpdate === "subagent_state_update" ||
+        update.sessionUpdate === "agent_message_chunk"
+          ? [
+              [
+                sessionId,
+                update.sessionUpdate,
+                "subagentSessionId" in update ? update.subagentSessionId : undefined,
+              ],
+            ]
+          : [],
+      ),
+    ).toEqual([
+      ["test-session", "subagent_spawned", "agent-42"],
+      ["agent-42", "agent_message_chunk", undefined],
+      ["agent-42", "agent_message_chunk", undefined],
+      ["test-session", "subagent_state_update", "agent-42"],
+    ]);
+  });
+
   /** After an adapter restart the child's messages carry the old launch id; SendMessage resumes it. */
   describe("an agent from before an adapter restart, in the AIR form", () => {
     /**
@@ -13498,9 +13658,10 @@ describe("stop reason propagation", () => {
     });
 
     // v0.108.1 (#1604): a server tool call whose reply Claude Code gave up on
-    // closes once the next reply starts, so it fails no turn. One that the
-    // turn's last reply leaves without a result still does.
-    it("records an unanswered server tool call, but not a cut-off one, in the neutral form", async () => {
+    // closes once the next reply starts, so it fails no turn. v0.117.0 (#1773):
+    // a server tool never reaches the tool runner, so one that the turn's last
+    // reply leaves without a result fails no turn either, as for AIR.
+    it("records neither an unanswered nor a cut-off server tool call in the neutral form", async () => {
       async function turn(messages: unknown[]) {
         const updates: SessionNotification[] = [];
         const agent = new ClaudeAcpAgent(
@@ -13566,11 +13727,8 @@ describe("stop reason propagation", () => {
 
       const unanswered = await turn(advisorCall);
       expect(unanswered.response.stopReason).toBe("end_turn");
-      expect(neutralFromMeta(unanswered.response._meta)).toMatchObject({
-        version: 1,
-        severity: "error",
-        kind: "internal_error",
-      });
+      expect(neutralFromMeta(unanswered.response._meta)).toBeUndefined();
+      expect(JSON.stringify(unanswered.updates)).not.toContain("sessionFailure");
 
       // Claude Code asks again: the next reply starts with another block.
       const cutOff = await turn([
@@ -13697,6 +13855,34 @@ describe("stop reason propagation", () => {
       expect(error).toBeInstanceOf(RequestError);
       expect(JSON.stringify(error.data)).toContain("transport_lost");
       expect(JSON.stringify(error)).not.toContain("private transport URL and token");
+    });
+
+    // v0.117.0 (#1802) rejects a turn whose rate_limit_event rejected the request with
+    // -32003 (Quota exceeded) on the JSON-RPC lane. A client of the typed lane, AIR or
+    // neutral, keeps end_turn with the record, and never gets the raw result text.
+    it("ends a quota-exceeded turn with end_turn and the record instead of -32003", async () => {
+      const { agent } = await neutralAgent();
+      const rateLimit = { status: "rejected", resetsAt: 1700000000, rateLimitType: "five_hour" };
+      injectSession(agent, [
+        {
+          type: "rate_limit_event",
+          rate_limit_info: rateLimit,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        },
+        createAssistantError("rate_limit", "You've hit your 5-hour limit."),
+        failedResult("You've hit your 5-hour limit · resets 5:30pm (America/Los_Angeles)"),
+      ]);
+
+      const response = await agent.prompt(promptParams);
+
+      expect(response.stopReason).toBe("end_turn");
+      expect(neutralFromMeta(response._meta)).toMatchObject({
+        version: 1,
+        kind: "rate_limited",
+        severity: "error",
+      });
+      expect(JSON.stringify(response)).not.toContain("America/Los_Angeles");
     });
 
     it("titles a usage limit from the assistant text, not the raw result", async () => {
@@ -14257,7 +14443,7 @@ describe("stop reason propagation", () => {
     expect(sessionFailuresFromUpdates(updates)).toEqual([]);
   });
 
-  it("publishes no retry warning for an authentication_failed api_retry", async () => {
+  it("publishes no retry warning for the first authentication_failed api_retry", async () => {
     const updates: SessionNotification[] = [];
     const agent = new ClaudeAcpAgent(
       {
@@ -14296,6 +14482,60 @@ describe("stop reason propagation", () => {
     ).rejects.toThrow();
     await agent.sessions["test-session"]?.consumer;
     expect(sessionFailuresFromUpdates(updates)).toEqual([]);
+  });
+
+  it("warns of the authentication_failed retries after the first one", async () => {
+    const updates: SessionNotification[] = [];
+    const agent = new ClaudeAcpAgent(
+      {
+        sessionUpdate: async (update: SessionNotification) => {
+          updates.push(update);
+        },
+      } as unknown as AcpClient,
+      { log: () => {}, error: () => {} },
+    );
+    await initializeClient(agent, airSessionFailureCapabilities);
+    // A refused API key is not a sign-out: the CLI retries it up to max_retries.
+    const retry = (attempt: number) => ({
+      type: "system" as const,
+      subtype: "api_retry" as const,
+      attempt,
+      max_retries: 10,
+      retry_delay_ms: 1_000,
+      error_status: 401,
+      error: "authentication_failed" as const,
+      uuid: randomUUID(),
+      session_id: "test-session",
+    });
+    injectSession(agent, [
+      retry(1),
+      retry(2),
+      retry(3),
+      createAssistantError("authentication_failed", "Invalid API key"),
+      createResultMessage({
+        subtype: "success",
+        stop_reason: "end_turn",
+        is_error: true,
+        result: "Invalid API key",
+      }),
+    ]);
+
+    await expect(
+      agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "test" }] }),
+    ).rejects.toThrow();
+    await agent.sessions["test-session"]?.consumer;
+    const warnings = sessionFailuresFromUpdates(updates);
+    expect(warnings).toEqual([
+      expect.objectContaining({
+        category: "access",
+        severity: "warning",
+        revision: 1,
+        title: "Retrying Claude, attempt 2 of 10.",
+        actions: [],
+      }),
+      expect.objectContaining({ revision: 2, title: "Retrying Claude, attempt 3 of 10." }),
+    ]);
+    expect(warnings[1].id).toBe(warnings[0].id);
   });
 
   it("keeps the historical failure record unchanged after recovery", async () => {
@@ -14857,6 +15097,8 @@ describe("stop reason propagation", () => {
       );
 
     expect(err).not.toBeNull();
+    // No rate_limit_event rejected the request, so not Quota exceeded (-32003).
+    expect((err as { code: unknown }).code).toBe(-32603);
     expect((err as { data: unknown }).data).toEqual({ errorKind: "rate_limit" });
   });
 
@@ -14881,7 +15123,16 @@ describe("stop reason propagation", () => {
 
     await expect(
       agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "test" }] }),
-    ).rejects.toMatchObject({ data: { errorKind: "rate_limit", rateLimit } });
+    ).rejects.toMatchObject({
+      code: -32003,
+      data: {
+        poolId: "plan",
+        meterId: "five_hour",
+        resetsAt: "2023-11-14T22:13:20.000Z",
+        errorKind: "rate_limit",
+        rateLimit,
+      },
+    });
   });
 
   it.each(
@@ -15115,9 +15366,9 @@ describe("model refusal fallback handling", () => {
     expect(notice.content.text).toContain("This request tripped a safety classifier.");
   });
 
-  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-  // to sessionRewind; the client-neutral sessionFailure key stays a top-level sibling of jetbrains.
-  it("advertises sessionFailure next to the AIR sessionWriterGuard of a client that declares both", async () => {
+  // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+  // to sessionWriterGuard; the client-neutral sessionFailure key stays a top-level sibling of jetbrains.
+  it("advertises sessionFailure next to the AIR modelList of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -15133,7 +15384,7 @@ describe("model refusal fallback handling", () => {
 
     expect(response._meta?.sessionFailure).toEqual({ version: 1 });
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      expect.arrayContaining(["sessionWriterGuard", "modelList"]),
     );
   });
 
@@ -16181,9 +16432,9 @@ describe("skill commands in available_commands_update", () => {
     });
   });
 
-  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-  // to sessionRewind; the client-neutral commandPresentation key stays a top-level sibling of jetbrains.
-  it("advertises commandPresentation next to the AIR sessionWriterGuard of a client that declares both", async () => {
+  // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+  // to sessionWriterGuard; the client-neutral commandPresentation key stays a top-level sibling of jetbrains.
+  it("advertises commandPresentation next to the AIR modelList of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -16199,13 +16450,13 @@ describe("skill commands in available_commands_update", () => {
 
     expect(response._meta?.commandPresentation).toEqual({ version: 1 });
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      expect.arrayContaining(["sessionWriterGuard", "modelList"]),
     );
   });
 
-  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-  // to sessionRewind; the client-neutral loadReplayEnd key stays a top-level sibling of jetbrains.
-  it("advertises loadReplayEnd next to the AIR sessionWriterGuard of a client that declares both", async () => {
+  // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+  // to sessionWriterGuard; the client-neutral loadReplayEnd key stays a top-level sibling of jetbrains.
+  it("advertises loadReplayEnd next to the AIR modelList of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -16221,7 +16472,7 @@ describe("skill commands in available_commands_update", () => {
 
     expect(response._meta?.loadReplayEnd).toEqual({ version: 1 });
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      expect.arrayContaining(["sessionWriterGuard", "modelList"]),
     );
   });
 
@@ -16863,6 +17114,7 @@ describe("logout", () => {
         "planFile",
         "backgroundSubagents",
         "sessionWriterGuard",
+        "modelList",
         "knownModels",
       ],
       goal: { version: 1, controlMethod: GOAL_CONTROL_METHOD, actions: ["set", "clear"] },
@@ -16949,9 +17201,9 @@ describe("logout", () => {
   describe("client-neutral agent file-change report advert", () => {
     const optIn = { agentFileChangeReport: { version: 1 } };
 
-    // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-    // to sessionRewind; the client-neutral agentFileChangeReport key stays a top-level sibling of jetbrains.
-    it("advertises agentFileChangeReport next to the AIR sessionWriterGuard of a client that declares both", async () => {
+    // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+    // to sessionWriterGuard; the client-neutral agentFileChangeReport key stays a top-level sibling of jetbrains.
+    it("advertises agentFileChangeReport next to the AIR modelList of a client that declares both", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
@@ -16969,7 +17221,7 @@ describe("logout", () => {
 
       expect(response._meta?.agentFileChangeReport).toEqual({ version: 1 });
       expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-        expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+        expect.arrayContaining(["sessionWriterGuard", "modelList"]),
       );
     });
 
@@ -17065,6 +17317,7 @@ describe("logout", () => {
         "planFile",
         "backgroundSubagents",
         "sessionWriterGuard",
+        "modelList",
         "knownModels",
       ],
       goal: { version: 1, controlMethod: GOAL_CONTROL_METHOD, actions: ["set", "clear"] },
@@ -17232,9 +17485,9 @@ describe("session/fork", () => {
 
   // The reader runs from setup (#1623), so a cron cycle that Claude Code runs
   // before the first prompt predicts after its own result, for no request.
-  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-  // to sessionRewind; the client-neutral promptSuggestions key stays a top-level sibling of jetbrains.
-  it("advertises promptSuggestions next to the AIR sessionWriterGuard of a client that declares both", async () => {
+  // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+  // to sessionWriterGuard; the client-neutral promptSuggestions key stays a top-level sibling of jetbrains.
+  it("advertises promptSuggestions next to the AIR modelList of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -17250,7 +17503,7 @@ describe("session/fork", () => {
 
     expect(response._meta?.promptSuggestions).toEqual({ version: 1 });
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      expect.arrayContaining(["sessionWriterGuard", "modelList"]),
     );
   });
 
@@ -17588,9 +17841,9 @@ describe("session/fork", () => {
     );
   });
 
-  // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-  // to sessionRewind; the client-neutral forkPoint key stays a top-level sibling of jetbrains.
-  it("advertises forkPoint next to the AIR sessionWriterGuard of a client that declares both", async () => {
+  // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+  // to sessionWriterGuard; the client-neutral forkPoint key stays a top-level sibling of jetbrains.
+  it("advertises forkPoint next to the AIR modelList of a client that declares both", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
@@ -17606,7 +17859,7 @@ describe("session/fork", () => {
 
     expect((response._meta as any)?.forkPoint).toEqual({ version: 1, boundary: "message" });
     expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-      expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+      expect.arrayContaining(["sessionWriterGuard", "modelList"]),
     );
   });
 
@@ -29778,19 +30031,24 @@ describe("turn steering (_session/steering)", () => {
    *   list keeps the v0.98 session index capabilities (`sessionBatchGet` included).
    *   The context usage opt-in is a sibling key and changes nothing under AIR's key.
    */
-  // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
-  // subagents (the RFD form, as Alas does); the client-neutral contextUsage stays a top-level
-  // sibling of it.
-  it("advertises contextUsage next to the subagents sessionRead of a client that declares subagents and opts in", async () => {
+  // v0.117.0 (#1750) adds modelList to the AIR capability list of initialize; the client-neutral
+  // contextUsage stays a top-level sibling of jetbrains and of the subagents form of sessionRead.
+  it("advertises contextUsage next to the AIR modelList of an AIR client that declares subagents and opts in", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { subagents: {}, _meta: { contextUsage: true } },
+      clientCapabilities: {
+        subagents: {},
+        _meta: { jetbrains: { air: { version: 1 } }, contextUsage: true },
+      },
     });
 
     expect(response._meta?.contextUsage).toEqual({ supported: true });
+    expect((response._meta as any)?.jetbrains?.air?.capabilities).toEqual(
+      expect.arrayContaining(["modelList"]),
+    );
     expect(response._meta?.sessionRead).toEqual({
       supported: true,
       subagents: {},
@@ -30375,7 +30633,7 @@ describe("turn steering (_session/steering)", () => {
     await agent.sessions["test-session"]?.consumer;
   });
 
-  it("injects (outcome 'injected') a priority:'now' message into the running turn without spawning a new turn", async () => {
+  it("injects (outcome 'injected') a priority:'next' message into the running turn without spawning a new turn", async () => {
     const agent = createMockAgent();
     const captured: any[] = [];
     injectGeneratorSession(agent, (input) => {
@@ -30413,11 +30671,11 @@ describe("turn steering (_session/steering)", () => {
     await expect(turn).resolves.toEqual(expect.objectContaining({ stopReason: "end_turn" }));
     expect(agent.sessions["test-session"].turnQueue).toHaveLength(0);
 
-    // The pushed message carried priority:'now' and a fresh uuid (matching no
+    // The pushed message carried priority:'next' and a fresh uuid (matching no
     // queued turn, so its echo is dropped rather than settling anything).
     expect(captured).toHaveLength(1);
     const injected = captured[0];
-    expect(injected.priority).toBe("now");
+    expect(injected.priority).toBe("next");
     expect(typeof injected.uuid).toBe("string");
     expect(JSON.stringify(injected.message.content)).toContain("also handle X");
   });
@@ -30603,7 +30861,7 @@ describe("turn steering (_session/steering)", () => {
   );
 
   it.each(userInputRequests)(
-    "uses priority:'now' again once $name is withdrawn, though its client never settles it",
+    "uses priority:'next' again once $name is withdrawn, though its client never settles it",
     async ({ start }) => {
       // A client that ignores $/cancel_request: its request never settles.
       const userInputRequest = vi.fn(heldRequest<never>);
@@ -30644,7 +30902,7 @@ describe("turn steering (_session/steering)", () => {
         sessionId: "test-session",
         prompt: [{ type: "text", text: "also handle this" }],
       });
-      expect(inputPush.mock.calls[0][0].priority).toBe("now");
+      expect(inputPush.mock.calls[0][0].priority).toBe("next");
     },
   );
 
@@ -30736,10 +30994,10 @@ describe("turn steering (_session/steering)", () => {
     ).resolves.toEqual(expect.objectContaining({ stopReason: "end_turn" }));
   });
 
-  // A steer does not join the running cycle — it ABORTS it: the CLI interrupts
-  // the in-flight query as soon as a queued message carries priority 'now'. The
-  // interrupted cycle ends with an ordinary human-origin `result` and the
-  // steered message runs as a SECOND cycle. Treating that first result as
+  // A steer that the CLI does not join into the running cycle runs as a SECOND
+  // cycle: a 'now' steer aborts the cycle, and a 'next' steer that comes after
+  // its last tool call waits for it. The first cycle ends with an ordinary
+  // human-origin `result`. Treating that first result as
   // terminal answers session/prompt mid-work: the client is told `end_turn`,
   // then keeps receiving the turn's remaining tool calls and its actual answer
   // as updates belonging to no turn.
@@ -30759,11 +31017,10 @@ describe("turn steering (_session/steering)", () => {
           const u1 = await iter.next();
           yield userEcho(u1.value); // turn becomes active
           yield createAssistantText("working on it");
-          // The steered message is pushed at priority 'now'...
+          // The steered message is pushed...
           const steered = await iter.next();
-          // ...so the CLI aborts the query, ending the interrupted cycle with a
-          // result of its own. No idle follows it: one comes at the very end, for
-          // the whole interrupted + steered sequence.
+          // ...and the running cycle ends with a result of its own. No idle
+          // follows it: one comes at the very end, for the whole sequence.
           yield interruptedCycleResult();
           // Only now does the steered message run, as a second cycle. Its echo
           // matches no queued turn (dropped as an unrelated replay), its output is
@@ -31827,7 +32084,7 @@ describe("turn steering (_session/steering)", () => {
     },
   );
 
-  it("always injects at 'now' priority, ignoring any client-supplied priority", async () => {
+  it("always injects at 'next' priority, ignoring any client-supplied priority", async () => {
     const agent = createMockAgent();
     const captured: any[] = [];
     injectGeneratorSession(agent, (input) => {
@@ -31851,16 +32108,16 @@ describe("turn steering (_session/steering)", () => {
 
     // Delivery priority is an internal detail, not part of the wire contract.
     // Even if a client sneaks a `priority` field into the params, it's ignored
-    // and the message is always delivered at 'now'.
+    // and the message is always delivered at 'next'.
     const res = await agent.steer({
       sessionId: "test-session",
-      prompt: [{ type: "text", text: "queue this after" }],
-      priority: "next",
+      prompt: [{ type: "text", text: "interrupt for this" }],
+      priority: "now",
     } as any);
     await turn;
 
     expect(res.outcome).toBe("injected");
-    expect(captured[0]?.priority).toBe("now");
+    expect(captured[0]?.priority).toBe("next");
   });
 });
 
@@ -33967,9 +34224,9 @@ describe("agent selection config option", () => {
   });
 
   describe("switching the model", () => {
-    // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-    // to sessionRewind; the client-neutral recommendedConfigValue key stays a top-level sibling of jetbrains.
-    it("advertises recommendedConfigValue next to the AIR sessionWriterGuard of a client that declares both", async () => {
+    // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+    // to sessionWriterGuard; the client-neutral recommendedConfigValue key stays a top-level sibling of jetbrains.
+    it("advertises recommendedConfigValue next to the AIR modelList of a client that declares both", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
@@ -33987,7 +34244,7 @@ describe("agent selection config option", () => {
 
       expect(response._meta?.recommendedConfigValue).toEqual({ version: 1 });
       expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-        expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+        expect.arrayContaining(["sessionWriterGuard", "modelList"]),
       );
     });
 
@@ -34321,6 +34578,115 @@ describe("rate_limit_event", () => {
     expect(usageMetas[0]).toEqual(rateLimit);
     expect(usageMetas.slice(1)).toEqual(usageMetas.slice(1).map(() => undefined));
   });
+
+  it.each([
+    [
+      "a provider change",
+      async (agent: ClaudeAcpAgent) => {
+        delete (agent.sessions as Record<string, unknown>)["test-session"];
+        await agent.unstable_setProvider({
+          providerId: "main",
+          apiType: "anthropic",
+          baseUrl: "https://client-gateway.example/v1",
+          headers: {},
+        });
+      },
+    ],
+    [
+      "another identity",
+      async (agent: ClaudeAcpAgent) => {
+        agent.setAuthStatus(notLoggedInAuthStatus());
+        agent.setAuthStatus(gatewayAuthStatus("https://gateway.example"));
+      },
+    ],
+  ])(
+    "serves quota/status and quota/status_update, and starts over after %s",
+    async (_, changeAccount) => {
+      const quotaUpdates: unknown[] = [];
+      const agent = new ClaudeAcpAgent(
+        {
+          sessionUpdate: async () => {},
+          quotaStatusUpdate: async (notification: unknown) => {
+            quotaUpdates.push(notification);
+          },
+        } as unknown as AcpClient,
+        { log: () => {}, error: () => {} },
+      );
+
+      const init = await agent.initialize({ protocolVersion: 1, clientCapabilities: {} });
+      expect(init.agentCapabilities?.quota).toEqual({});
+      expect(await agent.quotaStatusResponse()).toEqual({ pools: [] });
+
+      const rateLimit = {
+        status: "allowed_warning" as const,
+        resetsAt: 4102444800,
+        rateLimitType: "five_hour" as const,
+        utilization: 0.9,
+      };
+      injectGeneratorSession(agent, async function* (input) {
+        const { value } = await input[Symbol.asyncIterator]().next();
+        yield userEcho(value);
+        yield {
+          type: "rate_limit_event",
+          rate_limit_info: rateLimit,
+          uuid: randomUUID(),
+          session_id: "test-session",
+        };
+        yield successfulResultMessage({});
+        yield { type: "system", subtype: "session_state_changed", state: "idle" };
+      });
+      // The usage read, through the live session's query.
+      agent.sessions[
+        "test-session"
+      ]!.query.usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET = async () =>
+        usageRead({
+          model_scoped: [
+            { display_name: "Fable", utilization: 40, resets_at: "2100-01-01T00:00:00Z" },
+          ],
+        });
+
+      await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+
+      const expected = {
+        pools: [
+          {
+            poolId: "plan",
+            label: "Plan usage",
+            state: "available",
+            meters: [
+              {
+                meterId: "five_hour",
+                label: "5-hour limit",
+                usedPercent: 90,
+                window: "PT5H",
+                resetsAt: "2100-01-01T00:00:00.000Z",
+                status: "warning",
+              },
+            ],
+          },
+          {
+            poolId: "seven_day_fable",
+            label: "Fable weekly",
+            state: "available",
+            meters: [
+              {
+                meterId: "seven_day",
+                label: "Weekly limit",
+                usedPercent: 40,
+                window: "P7D",
+                resetsAt: "2100-01-01T00:00:00.000Z",
+              },
+            ],
+          },
+        ],
+      };
+      await vi.waitFor(() => expect(quotaUpdates.at(-1)).toEqual(expected));
+      expect(await agent.quotaStatusResponse()).toEqual(expected);
+
+      await changeAccount(agent);
+      await vi.waitFor(() => expect(quotaUpdates.at(-1)).toEqual({ pools: [] }));
+    },
+  );
 });
 
 describe("the SDK session id of a fresh Claude context", () => {

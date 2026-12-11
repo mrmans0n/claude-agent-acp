@@ -1008,9 +1008,9 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       });
     });
 
-    // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-    // to sessionRewind; the client-neutral diffPatch key stays a top-level sibling of jetbrains.
-    it("advertises diffPatch next to the AIR sessionWriterGuard of a client that declares both", async () => {
+    // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+    // to sessionWriterGuard; the client-neutral diffPatch key stays a top-level sibling of jetbrains.
+    it("advertises diffPatch next to the AIR modelList of a client that declares both", async () => {
       const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
         protocolVersion: 1,
         clientCapabilities: {
@@ -1025,7 +1025,7 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
 
       expect(response._meta?.diffPatch).toEqual({ version: 1, format: "git_patch" });
       expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-        expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+        expect.arrayContaining(["sessionWriterGuard", "modelList"]),
       );
     });
 
@@ -1285,9 +1285,9 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       });
     });
 
-    // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-    // to sessionRewind; the client-neutral planFile key stays a top-level sibling of jetbrains.
-    it("advertises planFile next to the AIR sessionWriterGuard of a client that declares both", async () => {
+    // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+    // to sessionWriterGuard; the client-neutral planFile key stays a top-level sibling of jetbrains.
+    it("advertises planFile next to the AIR modelList of a client that declares both", async () => {
       const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
         protocolVersion: 1,
         clientCapabilities: {
@@ -1302,7 +1302,7 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
 
       expect(response._meta?.planFile).toEqual({ version: 1 });
       expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-        expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+        expect.arrayContaining(["sessionWriterGuard", "modelList"]),
       );
     });
 

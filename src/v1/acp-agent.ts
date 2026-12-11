@@ -29,6 +29,7 @@ import {
   NewSessionResponse,
   PromptRequest,
   PromptResponse,
+  QuotaStatusResponse,
   ReadTextFileRequest,
   ReadTextFileResponse,
   RequestError,
@@ -100,6 +101,7 @@ import {
   toGoalSnapshot,
 } from "./goal-extension.js";
 import { checklistPlanUpdate, resetPlanUpdates, type SubagentChecklists } from "../plans.js";
+import { isQuotaExceeded, QuotaStatusReporter, quotaExceededError } from "../quota-status.js";
 import {
   clientTakesPromptSuggestions,
   PROMPT_SUGGESTIONS_META_KEY,
@@ -112,7 +114,7 @@ import {
   initialConfigOptions,
   SESSION_OPTIONS_CAPABILITY,
 } from "../initial-config-options.js";
-import { sanitizeTitle, SessionTitles } from "../session-titles.js";
+import { sanitizeTitle, SessionTitles, titleChangedTo } from "../session-titles.js";
 import {
   AIR_NATIVE_SUBAGENT_SESSIONS_CAPABILITY,
   AcpSessionNotification,
@@ -293,7 +295,7 @@ import {
   type ResumedSessionSnapshot,
 } from "../resumed-session.js";
 import { SessionTiming } from "../session-timing.js";
-import { ALLOW_BYPASS, autoModeDisabled } from "../permissions/modes.js";
+import { ALLOW_BYPASS, AUTO_MODE_ASKS, autoModeDisabled } from "../permissions/modes.js";
 import { normalizeDurablePermissionChangeSet } from "../permissions/normalization.js";
 import { buildClaudePermissionOptions } from "../permissions/options.js";
 import {
@@ -307,7 +309,7 @@ import {
   activeUsageLimitMessage,
   apiRetryWarning,
   airSessionFailureCapabilityMeta,
-  assistantMessageText,
+  messageText,
   type ClaudeFailureKind,
   createSessionFailureState,
   isSyntheticUsageLimitMessage,
@@ -447,14 +449,12 @@ import {
   startModeUnderPolicy,
 } from "../session-mode.js";
 import {
-  aliasResumedModelRow,
-  applyAvailableModelsAllowlist,
   getAvailableModels,
   MODEL_CONFIG_ID,
   modelDisplayName,
   modelEntryFor,
-  narrowToGatewayModels,
   resolveModelPreference,
+  sessionModelRows,
   type SessionModelState,
   withCurrentModelInfo,
 } from "../session-model.js";
@@ -471,9 +471,13 @@ import {
   type ProviderConfig,
   providerConfigFromSetRequest,
   providerRouteSettings,
+  refreshesModelsInPlace,
+  sessionSettings,
   validatedGatewayAuthRequest,
   withListedModels,
 } from "../providers.js";
+import { AIR_MODEL_LIST_CAPABILITY, routedModels } from "../model-list.js";
+import { DeferredModelListRefreshes, refreshSessionModelList } from "./model-list-refresh.js";
 import {
   AIR_KNOWN_MODELS_CAPABILITY,
   parseProviderModelsRequest,
@@ -908,15 +912,15 @@ type Turn = {
   deferredSettle?: TurnOutcome;
   /** Uuids of `steer()`-injected messages the SDK has not replayed back yet.
    *
-   *  A steer is normally delivered at priority `now`. When it lands during
-   *  generation the CLI ABORTS the running cycle: it emits its own human-origin
-   *  `result` — indistinguishable from a turn's terminal one — and the steered
-   *  message runs as a SECOND cycle. When it lands during a foreground tool call
-   *  (CLI 2.1.286) the CLI moves the tool to the background instead and either
-   *  joins the steer into the running cycle (ONE result stamped with both
-   *  uuids) or still ends that cycle early and runs the steer as a second one.
-   *  Settling at an interrupted cycle's result would answer `session/prompt`
-   *  mid-work, so a steered turn's results only RECORD their outcome
+   *  A steer is normally delivered at priority `next` (see `steer()`). The
+   *  CLI either joins it into the running cycle at a tool boundary (ONE result
+   *  stamped with both uuids) or runs it as a SECOND cycle after that cycle's
+   *  human-origin `result` — indistinguishable from a turn's terminal one. A
+   *  `now` steer (the goal control) ABORTS the running cycle into the same
+   *  two-cycle shape, or, during a foreground tool call (CLI 2.1.286), moves
+   *  the tool to the background and takes either shape. Settling at the first
+   *  cycle's result would answer `session/prompt` mid-work, so a steered
+   *  turn's results only RECORD their outcome
    *  (`steeredSettle`) until one provably answers the steer.
    *
    *  Two signals prove it. Exact: a result whose `user_message_uuids` names
@@ -1184,6 +1188,9 @@ export type Session = {
   prePlanMode?: string;
   models: SessionModelState;
   modelInfos: ModelInfo[];
+  /** The model of the transcript that the session resumed: a model list refresh
+   *  lists its row as the setup did (`sessionModelRows`). */
+  resumedModel?: string;
   /** Prevents the model-specific Auto fallback from spamming the transcript. */
   autoModeFallbackWarningShown?: boolean;
   /** Initial mode fallback is reported after session/new, on the first prompt. */
@@ -1254,8 +1261,9 @@ export type Session = {
    *  Enabled by either the ACP capability or the pre-existing SDK option. */
   forwardSubagentText: boolean;
   /** The ACP permission and elicitation requests that await user input.
-   *  Parallel subagents can ask concurrently. Steering stays non-interrupting
-   *  while any request is open, and the idle compaction waits until none is. */
+   *  Parallel subagents can ask concurrently. A steer waits for the running
+   *  cycle (`later`) while any request is open, and the idle compaction waits
+   *  until none is. */
   openUserInputs?: Set<OpenUserInput>;
   /** Context window size of the session's current model, carried across
    *  prompts so mid-stream usage_update notifications report a correct `size`
@@ -1843,6 +1851,14 @@ export class ClaudeAcpAgent {
     gatewayLogin: () => this.gatewayAuthRequest !== undefined,
     providerOverride: () => this.providerConfig !== undefined,
     onProbe: (kind) => this.markSessionsWhoseAccountKindChanged(kind),
+    onAccountChange: () => this.quotaStatus.reset(),
+  });
+  private readonly quotaStatus = new QuotaStatusReporter({
+    push: (status) => this.client.quotaStatusUpdate(status),
+    logger: { error: (...args) => this.logger.error(...args) },
+    liveQuery: () =>
+      Object.values(this.sessions).findLast((session) => !session.tornDown && !session.queryClosed)
+        ?.query,
   });
   /** Last auth identity reported to the client. Undefined means "not determined yet". */
   get currentAuthStatus(): AuthStatus | undefined {
@@ -1903,8 +1919,14 @@ export class ClaudeAcpAgent {
    * {@link Session}.
    */
   private readonly foregroundWork = new Map<string, ForegroundOwner>();
+  /** What waits for the end of the foreground work of each session (see {@link whenClaudeIdle}). */
+  private readonly foregroundEndWaiters = new Map<string, Array<() => void>>();
+  /** The model list refreshes that wait for the work of Claude in their session (see `enqueueProviderUpdate`). */
+  private readonly deferredModelListRefreshes = new DeferredModelListRefreshes((sessionId, error) =>
+    this.logger.error(`Session ${sessionId}: could not take the new model list:`, error),
+  );
   /** The session index (docs/air-extensions.md, "Session index"). */
-  private readonly sessionIndex = new sessionIndex.SessionIndexConnection({
+  private readonly sessionIndex = new sessionIndex.V1SessionIndex({
     agent: this,
     isAirClient: () => this.toolCallCapabilities.air.client,
     interruptSession: (sessionId) => this.cancelTurns({ sessionId }, { awaitInterrupt: false }),
@@ -2111,6 +2133,8 @@ export class ClaudeAcpAgent {
           // `auth/status` and `auth/status_update`.
           status: {},
         },
+        // `quota/status` and `quota/status_update`.
+        quota: {},
         // Client-managed LLM routing via `providers/list`, `providers/set`, and
         // `providers/disable`. Advertised unconditionally; there is no client
         // capability prerequisite for the provider methods.
@@ -2154,6 +2178,7 @@ export class ClaudeAcpAgent {
                   AIR_PLAN_FILE_CAPABILITY,
                   AIR_BACKGROUND_SUBAGENTS_CAPABILITY,
                   AIR_SESSION_WRITER_GUARD_CAPABILITY,
+                  AIR_MODEL_LIST_CAPABILITY,
                   AIR_KNOWN_MODELS_CAPABILITY,
                   ...this.sessionIndex.capabilities(),
                   ...(clientSupportsAirCapability(
@@ -2401,7 +2426,7 @@ export class ClaudeAcpAgent {
 
   /** Runs `fork`, the handler of a `session/fork` request of `sourceId`,
    *  with its forks held back from the session list (see
-   *  {@link sessionIndex.SessionIndexConnection.forking}). */
+   *  {@link sessionIndex.V1SessionIndex.forking}). */
   forking<T>(sourceId: string, fork: () => Promise<T>): Promise<T> {
     return this.sessionIndex.forking(sourceId, fork);
   }
@@ -2677,7 +2702,7 @@ export class ClaudeAcpAgent {
   }
 
   /** A stored session title as this client shows it (see
-   *  {@link sessionIndex.SessionIndexConnection.clientTitle}). */
+   *  {@link sessionIndex.V1SessionIndex.clientTitle}). */
   clientTitle(title: string): string {
     return this.sessionIndex.clientTitle(title);
   }
@@ -2690,8 +2715,8 @@ export class ClaudeAcpAgent {
   async unsubscribeSessionList(params: ListUnsubscribeRequest) {
     return this.sessionIndex.unsubscribeList(params);
   }
-  async batchGetSessions(params: BatchGetSessionsRequest) {
-    return this.sessionIndex.batchGet(params);
+  async batchGetSessions(params: BatchGetSessionsRequest, signal?: AbortSignal) {
+    return this.sessionIndex.batchGet(params, signal);
   }
   renameSessionTitle(params: RenameSessionRequest) {
     return this.sessionIndex.rename(params);
@@ -2729,6 +2754,11 @@ export class ClaudeAcpAgent {
   /** `auth/status` (see {@link AuthStatusReporter.status}). */
   authStatusResponse(): Promise<AuthStatusResponse> {
     return this.authStatus.status();
+  }
+
+  /** `quota/status` (see {@link QuotaStatusReporter.status}). */
+  quotaStatusResponse(): Promise<QuotaStatusResponse> {
+    return this.quotaStatus.status();
   }
 
   /** Stores `next` and pushes it to the client when it changed (see {@link AuthStatusReporter.set}). */
@@ -2948,7 +2978,13 @@ export class ClaudeAcpAgent {
     // own turn comes from that timer, which is already cleared.
     if (origin === "client") this.sessions[params.sessionId]?.idleCompaction?.disarm("prompt");
     const received = ++this.promptsReceived;
-    while (this.providerUpdate) await this.providerUpdate;
+    // Also a model list refresh that waits for a cycle of Claude Code in this
+    // session: its `config_option_update` must not land in this prompt's turn.
+    for (;;) {
+      const update = this.providerUpdate ?? this.deferredModelListRefreshes.of(params.sessionId);
+      if (!update) break;
+      await update;
+    }
     // A rewind closes the session's query and resumes a new one.
     const rewinding = this.sessionRewinds.get(params.sessionId);
     if (rewinding) await rewinding;
@@ -3582,11 +3618,16 @@ export class ClaudeAcpAgent {
   async goal(params: GoalRequest): Promise<GoalControlResponse> {
     const command = params.action === "set" ? `/goal ${params.objective}` : "/goal clear";
     const prompt = [{ type: "text" as const, text: command }];
-    const steering = await this.steer({
-      sessionId: params.sessionId,
-      prompt,
-      _meta: { steering: { idleBehavior: "promptRequired" } },
-    });
+    // At `now`: while a goal keeps the turn going, a `/goal` command at the
+    // default `next` could wait behind its Stop-hook workflow.
+    const steering = await this.steer(
+      {
+        sessionId: params.sessionId,
+        prompt,
+        _meta: { steering: { idleBehavior: "promptRequired" } },
+      },
+      { interrupt: true },
+    );
     if (steering.outcome === "promptRequired") {
       await this.prompt({ sessionId: params.sessionId, prompt });
     }
@@ -3678,27 +3719,25 @@ export class ClaudeAcpAgent {
    *  an `SDKUserMessage` onto the same streaming input, which the SDK routes
    *  into the in-flight turn. The injected message's echo carries a uuid that
    *  matches no queued turn, so the consumer drops it as an unrelated replay
-   *  without promoting/settling anything. It is normally delivered at priority
-   *  `now` so it pre-empts the current generation (interrupting a single-shot
-   *  response, or slotting in between a multi-step turn's tool calls). While a
-   *  permission or elicitation is awaiting user input it uses `later`, because
+   *  without promoting/settling anything. It is delivered at priority `next`:
+   *  Claude Code takes it in at a tool boundary of the running cycle, or runs
+   *  it as a cycle of its own after that cycle's `result`. While a permission
+   *  or elicitation is awaiting user input it uses `later`, because
    *  interrupting that SDK callback cancels the ACP request and can strand the
-   *  prompt (IJAI-1191). The steered message's own output streams via
-   *  `session/update`, not this response.
+   *  prompt (IJAI-1191). `interrupt` (the goal control) uses `now`, which
+   *  aborts the running generation, or moves a foreground tool call (Bash,
+   *  Agent, MCP) to the background (CLI 2.1.286). The steered message's own
+   *  output streams via `session/update`, not this response.
    *
-   *  Pre-empting generation means ABORTING: the interrupted cycle emits a
-   *  `result` of its own and the steered message runs as a second one. A steer
-   *  during a foreground tool call moves that tool (Bash, Agent, MCP) to the
-   *  background instead, and may join the running cycle (CLI 2.1.286). Either
-   *  way the turn is marked (`Turn.steeredEchoes`) to settle only once a result
-   *  answers the steer.
+   *  At every priority the turn is marked (`Turn.steeredEchoes`) to settle
+   *  only once a result answers the steer.
    *
    *  When the session is idle, the opt-in path returns `promptRequired` WITHOUT
    *  calling `prompt()`, pushing SDK input, or mutating `turnQueue`: the content
    *  stays Host-owned so the Host can submit it through a standard
    *  `session/prompt`. Without the opt-in, the existing detached `prompt()` and
    *  `startedNewTurn` result are preserved for compatibility. */
-  async steer(params: SteerRequest): Promise<SteerResponse> {
+  async steer(params: SteerRequest, options: { interrupt?: boolean } = {}): Promise<SteerResponse> {
     const sessionId = params.sessionId;
     let session = this.sessions[sessionId];
     if (!session) {
@@ -3796,7 +3835,10 @@ export class ClaudeAcpAgent {
     userMessage.uuid = steeredUuid;
     // Deliver into the running turn rather than queuing behind it as a fresh
     // prompt would.
-    userMessage.priority = steeringPriority((session.openUserInputs?.size ?? 0) > 0);
+    userMessage.priority = steeringPriority(
+      (session.openUserInputs?.size ?? 0) > 0,
+      options.interrupt,
+    );
     // Mark before the push and in the same synchronous section as the in-flight
     // check: the interrupt can have the CLI finalizing the aborted cycle by the
     // time the consumer next runs, and an unmarked result would settle the turn
@@ -4241,6 +4283,15 @@ export class ClaudeAcpAgent {
 
     const internalErrorForClient = (data: unknown, rawDetail?: string) =>
       RequestError.internalError(data, this.sessionFailureForm ? undefined : rawDetail);
+
+    const turnFailureErrorForClient = (
+      errorKind: SDKAssistantMessageError | undefined,
+      rateLimit: SDKRateLimitInfo | undefined,
+      rawDetail?: string,
+    ) =>
+      isQuotaExceeded(errorKind, rateLimit)
+        ? quotaExceededError(rateLimit, this.sessionFailureForm ? undefined : rawDetail)
+        : internalErrorForClient(turnErrorData(errorKind, rateLimit), rawDetail);
 
     const ensureLocalCommandMarkdown = (
       turn: Turn,
@@ -6270,12 +6321,15 @@ export class ClaudeAcpAgent {
                   message.error_status === null
                     ? "transport_lost"
                     : providerFailureCategory(message.error);
-                // A 401 retry is the CLI's credential re-check: it gives up on
-                // the first attempt and reports the sign-out, which is the real
-                // signal and carries the `login` action. A "Retrying" warning
-                // here would outlive the `auth_required` rejection with no
-                // action to clear it (issue #1072).
-                if (kind === "auth_required") break;
+                // Signed in with an account, the CLI re-checks the credential
+                // after a 401, gives up on the first attempt and reports the
+                // sign-out, which is the real signal and carries the `login`
+                // action. A "Retrying" warning here would outlive the
+                // `auth_required` rejection with no action to clear it (issue
+                // #1072). Later attempts are not that re-check: the CLI sends a
+                // refused API key or auth token again up to `max_retries`
+                // times, which takes minutes.
+                if (kind === "auth_required" && message.attempt <= 1) break;
                 // The CLI holds the echo of a prompt back until the first
                 // assistant frame or stream event of the turn, so the retries
                 // of a request that gets no response come before the echo
@@ -6405,9 +6459,12 @@ export class ClaudeAcpAgent {
                 }
                 break;
               }
-              default:
-                unreachable(message, this.logger);
+              default: {
+                const title = titleChangedTo(message);
+                if (title !== undefined) await session.titles.onCliTitleChanged(title);
+                else unreachable(message, this.logger);
                 break;
+              }
             }
             break;
           case "result": {
@@ -7006,10 +7063,7 @@ export class ClaudeAcpAgent {
                     }
                     await failActiveWithSessionFailure(
                       providerFailureCategory(lastAssistantError, lastAssistantWasUsageLimit),
-                      internalErrorForClient(
-                        turnErrorData(lastAssistantError, turnRateLimit),
-                        ended.error,
-                      ),
+                      turnFailureErrorForClient(lastAssistantError, turnRateLimit, ended.error),
                       lastAssistantFailureTitle ?? ended.error,
                       turnErrorData(lastAssistantError, turnRateLimit)?.rateLimit,
                     );
@@ -7070,10 +7124,7 @@ export class ClaudeAcpAgent {
                   if ("error" in ended) {
                     await failActiveWithSessionFailure(
                       providerFailureCategory(lastAssistantError, lastAssistantWasUsageLimit),
-                      internalErrorForClient(
-                        turnErrorData(lastAssistantError, turnRateLimit),
-                        ended.error,
-                      ),
+                      turnFailureErrorForClient(lastAssistantError, turnRateLimit, ended.error),
                       lastAssistantFailureTitle ?? ended.error,
                       turnErrorData(lastAssistantError, turnRateLimit)?.rateLimit,
                     );
@@ -7087,10 +7138,7 @@ export class ClaudeAcpAgent {
                   if ("error" in ended) {
                     await failActiveWithSessionFailure(
                       LIMIT_FAILURE_CATEGORY[message.subtype],
-                      internalErrorForClient(
-                        turnErrorData(lastAssistantError, turnRateLimit),
-                        ended.error,
-                      ),
+                      turnFailureErrorForClient(lastAssistantError, turnRateLimit, ended.error),
                       ended.error,
                     );
                     break;
@@ -7550,7 +7598,7 @@ export class ClaudeAcpAgent {
             ) {
               if (isSyntheticUsageLimitMessage(message.message)) {
                 lastAssistantWasUsageLimit = true;
-                lastAssistantFailureTitle = assistantMessageText(message.message);
+                lastAssistantFailureTitle = messageText(message.message);
                 if (message.error) {
                   lastAssistantError = message.error;
                 }
@@ -7587,7 +7635,7 @@ export class ClaudeAcpAgent {
               }
               lastAssistantWasUsageLimit = isSyntheticUsageLimitMessage(message.message);
               if (message.error || lastAssistantWasUsageLimit) {
-                lastAssistantFailureTitle = assistantMessageText(message.message);
+                lastAssistantFailureTitle = messageText(message.message);
               }
               if (message.message.model && message.message.model !== "<synthetic>") {
                 lastAssistantModel = message.message.model;
@@ -7616,7 +7664,7 @@ export class ClaudeAcpAgent {
               message.message.model === "<synthetic>"
             ) {
               const commandMarkdown = await takeLocalCommandMarkdown(
-                assistantMessageText(message.message) ?? "",
+                messageText(message.message) ?? "",
               );
               if (session.cancelled) break;
               if (commandMarkdown !== undefined) {
@@ -7695,7 +7743,7 @@ export class ClaudeAcpAgent {
               await failActiveWithSessionFailure(
                 "auth_required",
                 RequestError.authRequired(),
-                assistantMessageText(message.message),
+                messageText(message.message),
               );
               break;
             }
@@ -7928,6 +7976,7 @@ export class ClaudeAcpAgent {
           }
           case "rate_limit_event": {
             session.idleCompaction?.noteRateLimit(message.rate_limit_info);
+            this.quotaStatus.noteRateLimit(message.rate_limit_info);
             turnRateLimit = message.rate_limit_info;
             // With partial messages on, the SDK sends this before the turn's
             // first assistant frame, while there is no usage yet to send it with.
@@ -8746,12 +8795,12 @@ export class ClaudeAcpAgent {
     return savedSessionStatus(sessionId);
   }
 
-  /** See {@link sessionIndex.SessionIndexConnection.setTitle}. */
+  /** See {@link sessionIndex.V1SessionIndex.setTitle}. */
   setSessionTitle(params: SetSessionTitleRequest): Promise<SetSessionTitleResponse> {
     return this.sessionIndex.setTitle(params);
   }
 
-  /** Per client: see {@link sessionIndex.SessionIndexConnection.deleteSession}. */
+  /** Per client: see {@link sessionIndex.V1SessionIndex.deleteSession}. */
   async deleteSession(params: DeleteSessionRequest): Promise<DeleteSessionResponse> {
     return this.sessionReads.transition(params.sessionId, "close", () =>
       this.sessionIndex.deleteSession(params),
@@ -9248,7 +9297,7 @@ export class ClaudeAcpAgent {
         message.parent_tool_use_id === null &&
         isSyntheticUsageLimitMessage(message.message)
       ) {
-        const title = assistantMessageText(message.message);
+        const title = messageText(message.message);
         if (title) {
           await sessionFailures.restore(
             replayTurnId ? `${replayTurnId}:error` : `${sessionId}:history-error:${message.uuid}`,
@@ -9654,7 +9703,35 @@ export class ClaudeAcpAgent {
   /** End the foreground work of the session `sessionId`, if `owner` is that
    *  work. */
   private endForeground(sessionId: string, owner: ForegroundOwner): void {
-    if (this.foregroundWork.get(sessionId) === owner) this.foregroundWork.delete(sessionId);
+    if (this.foregroundWork.get(sessionId) !== owner) return;
+    this.foregroundWork.delete(sessionId);
+    const waiters = this.foregroundEndWaiters.get(sessionId);
+    this.foregroundEndWaiters.delete(sessionId);
+    for (const wake of waiters ?? []) wake();
+  }
+
+  /** Resolves once Claude is not working in the session `sessionId`
+   *  ({@link claudeIsWorking}), or once the session is torn down. Each
+   *  removal of foreground work goes through {@link endForeground}, the
+   *  teardown too, so a wait for it ends. A cycle that Claude Code starts
+   *  after this resolved is not waited for. */
+  private async whenClaudeIdle(sessionId: string, session: Session): Promise<void> {
+    while (!session.tornDown && this.claudeIsWorking(sessionId, session)) {
+      if (this.foregroundWork.has(sessionId)) {
+        await new Promise<void>((wake) => {
+          const waiters = this.foregroundEndWaiters.get(sessionId) ?? [];
+          waiters.push(wake);
+          this.foregroundEndWaiters.set(sessionId, waiters);
+        });
+        continue;
+      }
+      const turns = (session.turnQueue ?? []).flatMap((turn) =>
+        !turn.settled && turn.completion ? [turn.completion] : [],
+      );
+      // An unsettled turn without a completion: nothing to wait for.
+      if (turns.length === 0) return;
+      await Promise.all(turns);
+    }
   }
 
   /** Start a model cycle that Claude Code started on its own as the foreground
@@ -11305,14 +11382,10 @@ export class ClaudeAcpAgent {
     );
     // An active ACP route goes into the programmatic settings tier too (see
     // `providerRouteSettings`).
-    const route = resolvedProvider ? providerRouteSettings(providerEnv) : undefined;
-    const settings = route
-      ? {
-          ...configuredSettingsObject,
-          ...route,
-          env: { ...configuredSettingsObject?.env, ...route.env },
-        }
-      : configuredSettingsObject;
+    const route = resolvedProvider
+      ? providerRouteSettings(providerEnv, resolvedProvider)
+      : undefined;
+    const settings = sessionSettings(configuredSettingsObject, route, settingsManager);
     const env = {
       ...process.env,
       ...userProvidedOptions?.env,
@@ -11389,6 +11462,8 @@ export class ClaudeAcpAgent {
       // Before `userProvidedOptions`, so a client's own `mcpServersDelivery`
       // and `settingsDelivery` win.
       ...cliDelivery(userProvidedOptions?.extraArgs),
+      // Before `userProvidedOptions`, so a client's `false` wins.
+      ...AUTO_MODE_ASKS,
       ...userProvidedOptions,
       // Claude Code uses the same checkpoint store for /rewind. Enable it only
       // for clients that negotiated per-turn file-change reports; this avoids
@@ -11703,32 +11778,20 @@ export class ClaudeAcpAgent {
       // so the user's exact spellings (and `modelOverrides` targets) are the
       // values passed to `setModel`, keeping configOptions, the current-model
       // resolver, and the stored modelInfos consistent with what the user
-      // configured. Managed `deniedModels` drops entries the CLI would refuse.
-      const { availableModels: settingsAvailableModels, modelOverrides: settingsModelOverrides } =
-        settingsManager.getModelSelectionSettings(configuredSettingsObject);
+      // configured. Then keep only the models of the `providers/set` gateway:
+      // its model list, else the models it listed (`sessionModelRows`).
       const resumedModel = await resumedModelHint;
       // A resumed Fable 5.2 session lists Fable 5.2 as `fable`, as a new
       // session does (see `aliasResumedModelRow`).
-      const sdkModels = aliasResumedModelRow(
+      const resumedRowModel = creationOpts.resume !== undefined ? resumedModel : undefined;
+      const { models: allowedModels, sdkModels } = await sessionModelRows(
         initializationResult.models,
-        creationOpts.resume !== undefined ? resumedModel : undefined,
+        settingsManager,
+        settings,
+        (models, beforeAllowlist) =>
+          routedModels(resolvedProvider, models, this.logger, beforeAllowlist),
+        resumedRowModel,
       );
-      const settingsAllowedModels = Array.isArray(settingsAvailableModels)
-        ? await applyAvailableModelsAllowlist(
-            sdkModels,
-            settingsAvailableModels,
-            settingsModelOverrides,
-            settingsManager.getManagedDeniedModels(),
-          )
-        : sdkModels;
-      // Then keep only the models the `providers/set` gateway listed.
-      const allowedModels = resolvedProvider?.listedModels
-        ? narrowToGatewayModels(
-            settingsAllowedModels,
-            resolvedProvider.listedModels,
-            resolvedProvider.bedrockRegionPrefix,
-          )
-        : settingsAllowedModels;
 
       const models = await getAvailableModels(
         q,
@@ -11897,6 +11960,7 @@ export class ClaudeAcpAgent {
         modes,
         models,
         modelInfos,
+        resumedModel: resumedRowModel,
         autoModeFallbackWarningShown: false,
         autoModeFallbackWarningPending,
         configOptions,
@@ -11996,6 +12060,15 @@ export class ClaudeAcpAgent {
    * Provider routing is baked into the environment of each SDK Query. Wait for
    * all submitted turns to settle, close every query, then resume each Claude
    * session with the same ID so subsequent turns inherit the new environment.
+   * A `providers/set` that keeps the env and changes only the model list
+   * closes no query (`refreshesModelsInPlace`, `refreshSessionModelList`),
+   * except that of a session whose refresh fails, which restarts.
+   * Its `config_option_update` must not land in a turn or in a cycle that
+   * Claude Code started on its own. After the same wait, a session where
+   * Claude still works (`claudeIsWorking`) takes the model list once that work
+   * ends (`whenClaudeIdle`). This update does not wait for it, so the cycle of
+   * one session holds no other session: only the prompts of that session wait
+   * for its refresh (`startTurn`).
    */
   private async enqueueProviderUpdate(config: ProviderConfig | undefined): Promise<void> {
     const previous = this.providerUpdate?.catch(() => undefined) ?? Promise.resolve();
@@ -12006,6 +12079,7 @@ export class ClaudeAcpAgent {
       if (config) {
         await withListedModels(config, this.providerConfig, this.logger);
       }
+      const inPlace = config !== undefined && refreshesModelsInPlace(this.providerConfig, config);
       const sessions = Object.entries(this.sessions);
       const activeTurns = sessions.flatMap(([, session]) =>
         (session.turnQueue ?? []).flatMap((turn) => (turn.completion ? [turn.completion] : [])),
@@ -12018,9 +12092,28 @@ export class ClaudeAcpAgent {
       }
 
       this.providerConfig = config;
-      for (const [sessionId] of sessions) {
+      // Another route bills another account: drop the old snapshot. An in-place
+      // model list refresh keeps the route and its account.
+      if (!inPlace) this.quotaStatus.reset();
+      for (const [sessionId, session] of sessions) {
+        if (inPlace && this.claudeIsWorking(sessionId, session)) {
+          this.deferredModelListRefreshes.defer(sessionId, async () => {
+            await this.whenClaudeIdle(sessionId, session);
+            await this.serializeConfigurationChange(sessionId, async () => {
+              // A restart since then started the session under the provider in
+              // force. Else the session takes the model list in force now.
+              const provider = this.providerConfig;
+              if (this.sessions[sessionId] !== session || !provider) return;
+              await this.refreshModelList(sessionId, provider);
+            });
+          });
+          continue;
+        }
         await this.serializeConfigurationChange(sessionId, () =>
-          this.restartSessionForProvider(sessionId),
+          // The same route with another model list: the session keeps its query.
+          inPlace
+            ? this.refreshModelList(sessionId, config)
+            : this.restartSessionForProvider(sessionId),
         );
       }
     });
@@ -12039,6 +12132,22 @@ export class ClaudeAcpAgent {
         this.providerUpdate = null;
       }
     }
+  }
+
+  /** Gives the running query of the session the model list of `config` (`refreshSessionModelList`). */
+  private refreshModelList(sessionId: string, config: ProviderConfig): Promise<void> {
+    return refreshSessionModelList(sessionId, config, {
+      current: () => this.sessions[sessionId],
+      applyModel: (modelId) =>
+        this.applyConfigOptionValue(sessionId, this.sessions[sessionId], MODEL_CONFIG_ID, modelId),
+      restart: () => this.restartSessionForProvider(sessionId),
+      sendOptions: (configOptions) =>
+        this.client.sessionUpdate({
+          sessionId,
+          update: { sessionUpdate: "config_option_update", configOptions },
+        }),
+      logger: this.logger,
+    });
   }
 
   /** Starts a new query for the session under the new provider and restores its choices. */
@@ -12413,11 +12522,15 @@ function recordDispatchedToolCall(session: Session, toolCallId: string): void {
   }
 }
 
-/** Records the tool_use blocks of a complete assistant message. */
+/** Records the tool_use blocks of a complete assistant message. Server tools
+ *  (e.g. `advisor`) run at Anthropic, never reach the tool runner, and must
+ *  stay out of the dispatched set: an unanswered one would otherwise be
+ *  misclassified as stuck at `end_turn` and fail the turn (#1486). */
 function recordDispatchedToolUses(session: Session, content: unknown): void {
   if (!Array.isArray(content)) return;
   for (const block of content) {
-    if (isToolUseBlock(block)) recordDispatchedToolCall(session, block.id);
+    if (isToolUseBlock(block) && block.type !== "server_tool_use")
+      recordDispatchedToolCall(session, block.id);
   }
 }
 
@@ -12633,6 +12746,7 @@ export function v1AgentApp(
     )
     .onRequest(methods.agent.logout, (ctx) => agent.logout(ctx.params))
     .onRequest(methods.agent.auth.status, () => agent.authStatusResponse())
+    .onRequest(methods.agent.quota.status, () => agent.quotaStatusResponse())
     .onRequest<SessionRewindRequest, SessionRewindResponse>(
       SESSION_REWIND_METHOD,
       { parse: parseSessionRewindRequest },

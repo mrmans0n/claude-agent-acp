@@ -32,6 +32,7 @@ import { v2ElicitationRequest } from "../../v2/elicitation.js";
 import { StoppedWork } from "../../v2/stopped-work.js";
 import {
   cliSettingsReport,
+  controlRequestRefusal,
   isCursorBeforeMessage,
   transcriptAssistant,
   transcriptCompactBoundary,
@@ -96,6 +97,8 @@ const sdk = vi.hoisted(() => ({
   settingsReport: undefined as ReturnType<typeof cliSettingsReport> | undefined,
   /** When set, `reconnectMcpServer` waits for it. */
   reconnectGate: undefined as Promise<void> | undefined,
+  /** The `rate_limits` of the usage read. Null is an account without plan limits. */
+  rateLimits: null as Record<string, unknown> | null,
 }));
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
@@ -187,6 +190,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
         applyFlagSettings: fake.applyFlagSettings,
         rewindFiles: fake.rewindFiles,
         mcpServerStatus: async () => sdk.mcpServers,
+        usage_EXPERIMENTAL_MAY_CHANGE_DO_NOT_RELY_ON_THIS_API_YET: async () => {
+          const { usageRead } = await import("../helpers.js");
+          return usageRead(sdk.rateLimits);
+        },
         // As Claude Code: a server that needs OAuth does not reconnect.
         reconnectMcpServer: async (name: string) => {
           await sdk.reconnectGate;
@@ -254,6 +261,7 @@ beforeEach(async () => {
   cwd = await mkdtemp(path.join(tempDir, "project-"));
   vi.stubEnv("CLAUDE_CONFIG_DIR", path.join(tempDir, "claude"));
   sdk.processes = [];
+  sdk.rateLimits = null;
   sdk.mcpServers = [];
   sdk.models = DEFAULT_MODELS;
   sdk.subagents = new Map();
@@ -1348,12 +1356,23 @@ describe("ACP v2 core", () => {
     expect(claude.options.env?.CLAUDE_CODE_EMIT_SESSION_STATE_EVENTS).toBe("1");
   });
 
-  it.each([
+  it.each<{ name: string; option: string; own?: unknown; byDefault?: unknown }>([
     { name: "sends MCP servers over stdin", option: "mcpServersDelivery" },
     { name: "lets the client choose the MCP delivery", option: "mcpServersDelivery", own: "argv" },
     { name: "sends settings over stdin", option: "settingsDelivery" },
     { name: "lets the client choose settings delivery", option: "settingsDelivery", own: "argv" },
-  ])("$name", async ({ option, own }) => {
+    {
+      name: "asks where auto mode cannot check",
+      option: "askWhenAutoModeCannotCheck",
+      byDefault: true,
+    },
+    {
+      name: "lets the client keep such actions refused",
+      option: "askWhenAutoModeCannotCheck",
+      byDefault: true,
+      own: false,
+    },
+  ])("$name", async ({ option, own, byDefault = "initialize" }) => {
     const client = v2Client();
     await client.connect(async (agent) => {
       await agent.request(v2.methods.agent.initialize, {
@@ -1363,11 +1382,11 @@ describe("ACP v2 core", () => {
       });
       await agent.request(v2.methods.agent.session.new, {
         cwd,
-        ...(own && { _meta: { claudeCode: { options: { [option]: own } } } }),
+        ...(own !== undefined && { _meta: { claudeCode: { options: { [option]: own } } } }),
       });
     });
 
-    expect((sdk.processes[0].options as Record<string, unknown>)[option]).toBe(own ?? "initialize");
+    expect((sdk.processes[0].options as Record<string, unknown>)[option]).toBe(own ?? byDefault);
   });
 
   it("answers a prompt when Claude Code starts it, and reports the work until the turn's result", async () => {
@@ -1687,7 +1706,7 @@ describe("ACP v2 core", () => {
           )
           .catch((error: unknown) => error);
         const waiting = await claude.prompt(1);
-        expect(waiting.priority).toBe("now");
+        expect(waiting.priority).toBe("next");
         claude.send(result({ user_message_uuids: [running.uuid] }));
         await vi.waitFor(() =>
           expect(client.sessionUpdates).toContainEqual(
@@ -4121,6 +4140,7 @@ describe("ACP v2 core", () => {
       { code: -32000, message: "Authentication required: Failed to authenticate. API Error: 401" },
     ],
     [
+      // No rate_limit_event rejected the request, so not Quota exceeded (-32003).
       "another failure with its error kind",
       "rate_limit",
       "API Error: 429",
@@ -4162,8 +4182,106 @@ describe("ACP v2 core", () => {
 
     expect(client.sessionUpdates.at(-1)).toMatchObject({
       stopReason: "error",
-      error: { data: { errorKind: "rate_limit", rateLimit } },
+      error: {
+        code: -32003,
+        data: {
+          poolId: "plan",
+          meterId: "five_hour",
+          resetsAt: "2023-11-14T22:13:20.000Z",
+          errorKind: "rate_limit",
+          rateLimit,
+        },
+      },
     });
+  });
+
+  it("advertises quota capability, answers quota/status on v2, and clears it on a provider change", async () => {
+    const rateLimit = {
+      status: "allowed_warning" as const,
+      resetsAt: 4102444800,
+      rateLimitType: "seven_day" as const,
+      utilization: 0.75,
+    };
+    const client = v2Client();
+    let quotaCap: unknown;
+    let initialQuota: unknown;
+    let updatedQuota: unknown;
+    let afterProviderChange: unknown;
+    await client.connect(async (agent) => {
+      const init = await agent.request(v2.methods.agent.initialize, {
+        protocolVersion: v2.PROTOCOL_VERSION,
+        info: { name: "v2-test-client", version: "1.0.0" },
+        capabilities: {},
+      });
+      quotaCap = init.capabilities?.quota;
+      initialQuota = await agent.request(v2.methods.agent.quota.status, {});
+      sdk.rateLimits = {
+        model_scoped: [
+          { display_name: "Fable", utilization: 40, resets_at: "2100-01-01T00:00:00Z" },
+        ],
+      };
+      await agent.request(v2.methods.agent.session.new, { cwd });
+      const claude = sdk.processes.at(-1)!;
+      claude.send(cycleStart());
+      claude.send({
+        type: "rate_limit_event",
+        rate_limit_info: rateLimit,
+        uuid: "00000000-0000-4000-8000-00000000e003",
+        session_id: "session",
+      });
+      claude.send(result());
+      await vi.waitFor(() => expect(client.states()).toEqual(["running", "idle"]));
+      updatedQuota = await agent.request(v2.methods.agent.quota.status, {});
+      // Another provider bills another account: the snapshot starts over, and
+      // the gateway reports no rate limits.
+      sdk.rateLimits = null;
+      vi.mocked(fetch).mockResolvedValueOnce(
+        Response.json({ data: [{ id: "claude-sonnet-5-5" }] }),
+      );
+      await agent.request(v2.methods.agent.providers.set, {
+        providerId: "main",
+        apiType: "anthropic",
+        baseUrl: "https://gateway.example.com",
+      });
+      afterProviderChange = await agent.request(v2.methods.agent.quota.status, {});
+    });
+
+    expect(quotaCap).toEqual({});
+    expect(initialQuota).toEqual({ pools: [] });
+    expect(updatedQuota).toEqual({
+      pools: [
+        {
+          poolId: "plan",
+          label: "Plan usage",
+          state: "available",
+          meters: [
+            {
+              meterId: "seven_day",
+              label: "Weekly limit",
+              usedPercent: 75,
+              window: "P7D",
+              resetsAt: "2100-01-01T00:00:00.000Z",
+              status: "warning",
+            },
+          ],
+        },
+        {
+          poolId: "seven_day_fable",
+          label: "Fable weekly",
+          state: "available",
+          meters: [
+            {
+              meterId: "seven_day",
+              label: "Weekly limit",
+              usedPercent: 40,
+              window: "P7D",
+              resetsAt: "2100-01-01T00:00:00.000Z",
+            },
+          ],
+        },
+      ],
+    });
+    expect(afterProviderChange).toEqual({ pools: [] });
   });
 
   it.each([
@@ -5370,7 +5488,10 @@ describe("ACP v2 core", () => {
         );
         await vi.waitFor(() => expect(client.states()).toEqual(["running", "requires_action"]));
         claude.interrupt.mockImplementationOnce(
-          () => new Promise((_, reject) => setTimeout(() => reject(new Error("refused")), 20)),
+          () =>
+            new Promise((_, reject) =>
+              setTimeout(() => reject(controlRequestRefusal("interrupt", "refused")), 20),
+            ),
         );
         await agent.notify(v2.methods.agent.session.cancel, { sessionId: response.sessionId });
         await vi.waitFor(() =>
@@ -6291,7 +6412,9 @@ describe("ACP v2 core", () => {
       [
         "an AIR client the AIR capabilities that v2 does not cover",
         air("loadReplayEnd"),
-        airMeta({ capabilities: ["agentFileChangeReport", "recommendedValue", "knownModels"] }),
+        airMeta({
+          capabilities: ["agentFileChangeReport", "recommendedValue", "modelList", "knownModels"],
+        }),
       ],
       ["any other client no AIR key", {}, undefined],
     ])("advertises to %s", async (_, capabilities, expected) => {

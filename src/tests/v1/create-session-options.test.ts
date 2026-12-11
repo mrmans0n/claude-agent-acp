@@ -758,19 +758,30 @@ describe("createSession options merging", () => {
     });
   });
 
-  it.each([
+  it.each<{ name: string; option: string; own?: unknown; byDefault?: unknown }>([
     { name: "sends MCP servers over stdin", option: "mcpServersDelivery" },
     { name: "lets a caller choose the MCP delivery", option: "mcpServersDelivery", own: "argv" },
     { name: "sends settings over stdin", option: "settingsDelivery" },
     { name: "lets a caller choose settings delivery", option: "settingsDelivery", own: "argv" },
-  ])("$name", async ({ option, own }) => {
+    {
+      name: "asks where auto mode cannot check",
+      option: "askWhenAutoModeCannotCheck",
+      byDefault: true,
+    },
+    {
+      name: "lets a caller keep such actions refused",
+      option: "askWhenAutoModeCannotCheck",
+      byDefault: true,
+      own: false,
+    },
+  ])("$name", async ({ option, own, byDefault = "initialize" }) => {
     await agent.newSession({
       cwd: process.cwd(),
       mcpServers: [],
-      ...(own && { _meta: { claudeCode: { options: { [option]: own } } } }),
+      ...(own !== undefined && { _meta: { claudeCode: { options: { [option]: own } } } }),
     });
 
-    expect((capturedOptions as Record<string, unknown>)[option]).toBe(own ?? "initialize");
+    expect((capturedOptions as Record<string, unknown>)[option]).toBe(own ?? byDefault);
   });
 
   // v0.108.0 (#1647) sets the MCP delivery next to the predicted follow-up
@@ -2087,9 +2098,9 @@ describe("createSession options merging", () => {
         expect(entryMetas(set)).toEqual(neutralExpected);
       });
 
-      // v0.116.0 (#1759): sessionWriterGuard joins the AIR capability list of initialize, next
-      // to sessionRewind; the client-neutral reasoningEfforts key stays a top-level sibling of jetbrains.
-      it("advertises reasoningEfforts next to the AIR sessionWriterGuard of a client that declares both", async () => {
+      // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+      // to sessionWriterGuard; the client-neutral reasoningEfforts key stays a top-level sibling of jetbrains.
+      it("advertises reasoningEfforts next to the AIR modelList of a client that declares both", async () => {
         const response = await agent.initialize({
           protocolVersion: 1,
           clientCapabilities: {
@@ -2103,7 +2114,7 @@ describe("createSession options merging", () => {
         });
         expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
         expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
-          expect.arrayContaining(["sessionRewind", "sessionWriterGuard"]),
+          expect.arrayContaining(["sessionWriterGuard", "modelList"]),
         );
       });
 
