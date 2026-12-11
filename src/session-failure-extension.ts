@@ -1,4 +1,5 @@
 import type { ClientCapabilities, SessionNotification } from "@agentclientprotocol/sdk/unstable";
+import type { SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk";
 import {
   getSessionMessages,
   type SDKAPIRetryMessage,
@@ -60,6 +61,10 @@ export type PublishedSessionFailure = {
    *  subscription guard's reason on an `auth_required` failure. Absent for a
    *  plain sign-out. */
   reason?: string;
+  /** The rate limit a `rate_limited` failure hit, from the turn's latest
+   *  `rate_limit_event`: its `status` and `resetsAt` say whether and when the
+   *  account can run again. Sent in the client-neutral form only. */
+  rateLimit?: SDKRateLimitInfo;
   actions: AirSessionFailureAction[];
   recoveryPolicy: SessionFailureRecoveryPolicy;
 };
@@ -71,6 +76,7 @@ type SessionFailureOptions = {
   details?: string;
   severity?: AirSessionFailureSeverity;
   reason?: string;
+  rateLimit?: SDKRateLimitInfo;
 };
 
 export type SessionFailureState = {
@@ -220,6 +226,7 @@ export function sessionFailureMeta(failure: PublishedSessionFailure, form: Sessi
           version: NEUTRAL_SESSION_FAILURE_VERSION,
           ...record,
           kind: failure.kind,
+          ...(failure.rateLimit ? { rateLimit: failure.rateLimit } : {}),
         },
       }
     : withAirMeta(undefined, AIR_SESSION_FAILURE_CAPABILITY, record);
@@ -438,6 +445,7 @@ export class SessionFailureController {
       title,
       ...(failureOptions.details ? { details: failureOptions.details } : {}),
       ...(reason ? { reason } : {}),
+      ...(failureOptions.rateLimit ? { rateLimit: failureOptions.rateLimit } : {}),
       actions: failureOptions.severity === "warning" ? [] : policy.actions,
       recoveryPolicy: sessionFailureRecoveryPolicy(
         kind,
