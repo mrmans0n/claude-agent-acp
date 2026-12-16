@@ -61,6 +61,10 @@ export type PublishedSessionFailure = {
    *  subscription guard's reason on an `auth_required` failure. Absent for a
    *  plain sign-out. */
   reason?: string;
+  /** When the quota that refused the turn resets, as RFC 3339, e.g.
+   *  "2026-12-12T02:10:00.000Z": the earliest time a retry can pass. Only on a
+   *  turn that got `-32003` (see `QuotaStatusReporter.exceededReset`). */
+  resetsAt?: string;
   /** The rate limit a `rate_limited` failure hit, from the turn's latest
    *  `rate_limit_event`: its `status` and `resetsAt` say whether and when the
    *  account can run again. Sent in the client-neutral form only. */
@@ -76,6 +80,7 @@ type SessionFailureOptions = {
   details?: string;
   severity?: AirSessionFailureSeverity;
   reason?: string;
+  resetsAt?: string;
   rateLimit?: SDKRateLimitInfo;
 };
 
@@ -218,6 +223,7 @@ export function sessionFailureMeta(failure: PublishedSessionFailure, form: Sessi
     title: failure.title,
     ...(failure.details ? { details: failure.details } : {}),
     ...(failure.reason ? { reason: failure.reason } : {}),
+    ...(failure.resetsAt ? { resetsAt: failure.resetsAt } : {}),
     actions: failure.actions,
   };
   return form === "neutral"
@@ -445,6 +451,7 @@ export class SessionFailureController {
       title,
       ...(failureOptions.details ? { details: failureOptions.details } : {}),
       ...(reason ? { reason } : {}),
+      ...(failureOptions.resetsAt ? { resetsAt: failureOptions.resetsAt } : {}),
       ...(failureOptions.rateLimit ? { rateLimit: failureOptions.rateLimit } : {}),
       actions: failureOptions.severity === "warning" ? [] : policy.actions,
       recoveryPolicy: sessionFailureRecoveryPolicy(

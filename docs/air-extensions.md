@@ -1492,7 +1492,7 @@ has learned, so the answer can change after it. A failed start of Claude Code ke
 ### Errors
 
 A Claude Code that does not start gives the same error as a session start: its own message with `startupFailureReason`
-in the error data, or, for a `CLAUDE_CODE_EXECUTABLE` older than 2.1.328, `internal_error` with the version to
+in the error data, or, for a `CLAUDE_CODE_EXECUTABLE` older than 2.1.327, `internal_error` with the version to
 update to and the failure text in `data.details`. Any other failure gives `internal_error`.
 
 ## Async tasks
@@ -1768,7 +1768,14 @@ Without either, the existing JSON-RPC errors and transcript text stay unchanged.
 | `title`    |      yes | string               | The complete user-facing text.                     |
 | `details`  |       no | string               | Long text that does not fit in `title`.            |
 | `reason`   |       no | string               | A machine-readable refinement of the failure kind. |
+| `resetsAt` |       no | RFC 3339 string      | When the quota that refused the turn resets.       |
 | `actions`  |      yes | ordered string array | Recovery actions that the adapter recommends.      |
+
+`resetsAt` comes only on a live turn failure whose prompt would get the ACP `-32003` (Quota exceeded) without the extension: Claude Code reported `rate_limit` and the turn's `rate_limit_event` rejected the request.
+It is the `resetsAt` of that `-32003`: the exceeded window of the rejected window's pool that resets last, such as a full weekly window after the 5-hour one.
+A prompt sent before that time fails again, so a client can offer to continue the session then.
+It is not a promise that the next prompt runs: another full pool, such as a model's weekly window, can still refuse it.
+A replayed usage-limit failure has no `resetsAt`: the transcript keeps no `rate_limit_event`.
 
 The record has no `phase`, `source`, `safeMessage`, `retryable`, `retryAfterMs`, `turnId`, retry counter, or provider code.
 Retry progress goes in `title` when Claude supplies it.
@@ -2728,7 +2735,10 @@ The response says where the fork ends:
 ## Session rewind
 
 AIR edits a user message by removing that message and everything after it from the provider's context, in the same session: same session id, no fork.
-`_session/rewind` asks the agent for that, at a session cursor:
+`_session/rewind` asks the agent for that, at a session cursor.
+The standard method for it is [`session/rewind`](session-rewind.md). The extension differs in three ways: it refuses with `rewound: false` where the standard method stops the work, it sends no `session_rewound` update, and it makes Claude Code check the removed range of the last turn.
+
+The request:
 
 ```json
 { "sessionId": "0f7c…", "cursorId": "before:<uuid of the user message>" }
@@ -2737,7 +2747,7 @@ AIR edits a user message by removing that message and everything after it from t
 The response is `{ "rewound": true }`, which means that the cut is live and persisted, or `{ "rewound": false, "reason": "<reason>" }` when the conversation was left as it was.
 The client keeps its own history then.
 
-- ACP v1 only. The agent advertises `sessionRewind` to a client that declares it, and then announces each `cursor_update` with the capabilities `{ "fork": {}, "rewind": {} }`, except a cursor whose resume point is before the newest compaction (`beforeCompaction`), which gets `{ "fork": {} }`. Every other client gets `{ "fork": {} }` on all cursors, and the method is not found (`-32601`) for it. ACP v2 does not list `sessionRewind` and has no `_session/rewind`; it only honours a cut that v1 made.
+- ACP v1 only. The agent advertises `sessionRewind` to a client that declares it, and then announces each `cursor_update` with the capabilities `{ "fork": {}, "rewind": {} }`, except a cursor whose resume point is before the newest compaction (`beforeCompaction`), which gets `{ "fork": {} }`. A client that declared [`session.rewind`](session-rewind.md#capability) gets the same capabilities. Every other client gets `{ "fork": {} }` on all cursors. The method is not found (`-32601`) for a client that did not declare `sessionRewind`. ACP v2 does not list `sessionRewind` and has no `_session/rewind`; it honours a cut that v1 made, and serves `session/rewind`.
 - `cursorId` is one that the session announced with `rewind`: the cursor before a user message of its history. The first user message has no cursor, since Claude Code has no entry before it to resume at, so a client offers no edit for it.
 - The adapter resumes the stored conversation of the session at the entry before the cursor's message (`resumeSessionAt`). The agent replaces its query with that resume and restores the model, mode, effort, agent and Fast mode as the user left them. Claude Code deletes nothing: the dropped entries stay in the transcript as an orphan branch, and the agent records the cut in `rewind.json` beside the session's `subagents/` directory before it replaces the query, and puts the file back as it was when the cut does not happen (`busy`, `backgroundWork` or `providerRefused` after the file was written). When putting it back fails, the request fails with an internal error instead of `rewound: false`: the rewind did not happen and its point could not be removed, so the next load of the session applies the cut. A failed cut then still resumes the conversation first, so the session can be prompted. A crash between the two leaves the point on disk: the next resume of the session applies the cut, and the client's next load replays the cut history.
 - A live prompt is not reported to the client that sent it, so its cursor is anchored `after` the last entity the client holds. After a rewind it is the entity the client held before the removed message; if the agent holds no such record, the next prompt gets no cursor. When a turn reports no entity (it was cancelled or failed before any output, or it was a slash command), the next prompt's cursor has the same `after <entity>` anchor as the previous prompt's cursor, with a different `cursorId`: the client uses the latest.
@@ -2783,6 +2793,7 @@ The `initialize` response of an opted-in client carries the agent side at top le
 ```
 
 - The request, the response, the refusal reasons and the errors are those of the AIR form above.
+- The opt-in does not enable the standard [`session/rewind`](session-rewind.md), which a client gets by declaring `session.rewind`.
 - The session's cursors carry `{ "fork": {}, "rewind": {} }` under the same rules. The client still needs `clientCapabilities.session.cursors` to get any `cursor_update`.
 - The opt-in changes nothing else: the client keeps the tool call, subagent and failure forms of a client that is not AIR, and gets no AIR capability list.
 - An AIR client follows only its AIR capability, and its `initialize` response has no top-level `sessionRewind` unless it opts in here too.

@@ -1303,6 +1303,22 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       });
     });
 
+    // Only an object whose `version` is an integer of at least 1 opts in, and the
+    // initialize response advertises nothing to any other declaration.
+    it.each([true, "1", [1], null, {}, { version: 0 }, { version: 1.5 }, { version: "1" }])(
+      "advertises no planFile to a client whose opt-in is %j, and planFile for version 2",
+      async (declaration) => {
+        const initialize = (value: unknown) =>
+          new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
+            protocolVersion: 1,
+            clientCapabilities: { _meta: { planFile: value } } as any,
+          });
+
+        expect((await initialize(declaration))._meta?.planFile).toBeUndefined();
+        expect((await initialize({ version: 2 }))._meta?.planFile).toEqual({ version: 1 });
+      },
+    );
+
     // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
     // to sessionWriterGuard; the client-neutral planFile key stays a top-level sibling of jetbrains.
     it("advertises planFile next to the AIR modelList of a client that declares both", async () => {
