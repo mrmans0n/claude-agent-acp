@@ -4239,6 +4239,7 @@ export class ClaudeAcpAgent {
         details?: string;
         severity?: "warning" | "error";
         resetsAt?: string;
+        rateLimit?: SDKRateLimitInfo;
       } = {},
     ): Promise<PublishedSessionFailure | undefined> => {
       const turnId = options.turnScoped === false ? undefined : session.activeTurn?.promptUuid;
@@ -4249,6 +4250,7 @@ export class ClaudeAcpAgent {
         details: options.details,
         severity: options.severity,
         resetsAt: options.resetsAt,
+        rateLimit: options.rateLimit,
       });
     };
 
@@ -5195,6 +5197,7 @@ export class ClaudeAcpAgent {
       error: unknown,
       title?: string,
       resetsAt?: string,
+      rateLimit?: SDKRateLimitInfo,
     ) => {
       if (!session.cancelled) {
         // The turn ends with an error: its list row shows `error`.
@@ -5224,7 +5227,7 @@ export class ClaudeAcpAgent {
         await publishSessionFailure(kind, { turnScoped: false, title, resetsAt });
         return;
       }
-      const failure = await createSessionFailure(kind, { title, resetsAt });
+      const failure = await createSessionFailure(kind, { title, resetsAt, rateLimit });
       if (!failure) {
         failActive(error);
         return;
@@ -7033,6 +7036,7 @@ export class ClaudeAcpAgent {
                       turnFailureErrorForClient(lastAssistantError, turnRateLimit, ended.error),
                       lastAssistantFailureTitle ?? ended.error,
                       turnQuotaResetsAt(),
+                      turnErrorData(lastAssistantError, turnRateLimit)?.rateLimit,
                     );
                     break;
                   }
@@ -7094,6 +7098,7 @@ export class ClaudeAcpAgent {
                       turnFailureErrorForClient(lastAssistantError, turnRateLimit, ended.error),
                       lastAssistantFailureTitle ?? ended.error,
                       turnQuotaResetsAt(),
+                      turnErrorData(lastAssistantError, turnRateLimit)?.rateLimit,
                     );
                     break;
                   }
