@@ -25,6 +25,8 @@ import * as path from "node:path";
 const FORK_ID = "3d0f7a52-9b1e-4c7d-8e2a-6f4b5c1d0e9a";
 
 let capturedOptions: Options | undefined;
+/** The queries that the SDK started, each one a Claude Code process. */
+let queryStarts: number;
 let contextUsageResult: (() => Promise<{ rawMaxTokens: number; model?: string }>) | undefined;
 let contextUsageCalls: Array<{ detail?: "summary" | "full" } | undefined> = [];
 let sessionMessages: Record<string, unknown>[];
@@ -72,6 +74,7 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
     query: (args: { prompt: unknown; options: Options }) => {
       if (optionsRefusal) throw optionsRefusal;
       capturedOptions = args.options;
+      queryStarts++;
       if (spawnPid !== undefined) {
         const hooks = args.options as { onProcessSpawned?: (pid: number, info: object) => void };
         hooks.onProcessSpawned?.(spawnPid, { spawnSyncMs: 0 });
@@ -161,6 +164,7 @@ describe("createSession options merging", () => {
 
   beforeEach(async () => {
     capturedOptions = undefined;
+    queryStarts = 0;
     contextUsageResult = undefined;
     contextUsageCalls = [];
     sessionMessages = [];
@@ -1707,20 +1711,28 @@ describe("createSession options merging", () => {
     });
 
     it("answers session/options with what session/new returns, from a query that it closes", async () => {
+      const mcpServers = { docs: { command: "docs-server" } };
+      const settings = { disableAllHooks: false, env: { EXAMPLE: "1" } };
+      const managedSettings = { permissions: { deny: ["WebSearch"] } };
+      const clientOptions = { mcpServers, settings, managedSettings, strictMcpConfig: false };
       const context = {
         cwd,
         additionalDirectories: ["/extra"],
-        _meta: { claudeCode: { options: { mcpServers: { docs: { command: "docs-server" } } } } },
+        _meta: { claudeCode: { options: clientOptions } },
       };
       const options = await agent.sessionOptions(context);
 
       expect(capturedOptions).toMatchObject({
         cwd,
         additionalDirectories: ["/extra"],
-        mcpServers: {},
+        settingSources: ["user", "project", "local"],
+        settings: { disableAllHooks: true, env: settings.env },
+        managedSettings: { ...managedSettings, allowManagedHooksOnly: true },
         strictMcpConfig: true,
         persistSession: false,
       });
+      expect(capturedOptions!.mcpServers).toEqual({});
+      expect(capturedOptions!.hooks).toBeUndefined();
       expect(capturedOptions!.resume).toBeUndefined();
       expect(closeSpy).toHaveBeenCalledTimes(1);
       expect(agent.sessions).toEqual({});
@@ -1729,6 +1741,12 @@ describe("createSession options merging", () => {
       const { sessionId, ...created } = await agent.newSession({ ...context, mcpServers: [] });
       expect(sessionId).toBeDefined();
       expect(capturedOptions!.persistSession).toBeUndefined();
+      expect(capturedOptions!.managedSettings).toEqual({ permissions: { deny: ["WebSearch"] } });
+      expect(capturedOptions).toMatchObject({
+        settings: { disableAllHooks: false },
+        strictMcpConfig: false,
+        mcpServers,
+      });
       expect(options).toEqual(created);
     });
 
@@ -2153,6 +2171,24 @@ describe("createSession options merging", () => {
         );
       });
 
+      // Only an object whose `version` is an integer of at least 1 opts in, and the
+      // initialize response advertises nothing to any other declaration.
+      it.each([true, "1", [1], null, {}, { version: 0 }, { version: 1.5 }, { version: "1" }])(
+        "advertises no reasoningEfforts to a client whose opt-in is %j, and reasoningEfforts for version 2",
+        async (declaration) => {
+          const initialize = (value: unknown) =>
+            new ClaudeAcpAgent(createMockClient()).initialize({
+              protocolVersion: 1,
+              clientCapabilities: { _meta: { reasoningEfforts: value } } as any,
+            });
+
+          expect((await initialize(declaration))._meta?.reasoningEfforts).toBeUndefined();
+          expect((await initialize({ version: 2 }))._meta?.reasoningEfforts).toEqual({
+            version: 1,
+          });
+        },
+      );
+
       // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
       // subagents (the RFD form, as Alas does); the client-neutral reasoningEfforts stays a top-
       // level sibling of it.
@@ -2348,6 +2384,24 @@ describe("createSession options merging", () => {
       });
     });
 
+    it("reports an unsupported Windows CLI before opening settings watchers", async () => {
+      vi.stubGlobal("process", { ...process, platform: "win32" });
+      vi.stubEnv("CLAUDE_CODE_EXECUTABLE", "custom.bat");
+      const { SettingsManager } = await import("../../settings.js");
+      const initialized = vi.spyOn(SettingsManager.prototype, "initialize");
+      onTestFinished(() => {
+        initialized.mockRestore();
+        vi.unstubAllEnvs();
+        vi.unstubAllGlobals();
+      });
+
+      await expect(agent.newSession({ cwd: process.cwd(), mcpServers: [] })).rejects.toMatchObject({
+        code: RequestError.internalError().code,
+        message: expect.stringContaining("custom.bat"),
+      });
+      expect(initialized).not.toHaveBeenCalled();
+    });
+
     it("disposes the settings of a session whose options the SDK refuses", async () => {
       // What SDK 0.3.328 throws from `query()` for a hook matcher without `hooks`.
       optionsRefusal = new Error(
@@ -2509,6 +2563,54 @@ describe("createSession options merging", () => {
       expect(closed).toBe("closed");
       expect(closeSpy).toHaveBeenCalledOnce();
     });
+  });
+
+  describe("requests of one session that overlap", () => {
+    const params = { sessionId: "lifecycle-probe", cwd: process.cwd(), mcpServers: [] };
+
+    it.each(["loadSession", "resumeSession"] as const)(
+      "starts one Claude Code process for two %s calls in the same tick",
+      async (open) => {
+        await Promise.all([agent[open](params), agent[open](params)]);
+
+        expect(queryStarts).toBe(1);
+      },
+    );
+
+    it.each(["closeSession", "deleteSession"] as const)(
+      "%s ends the session that a running load starts",
+      async (end) => {
+        const loading = agent.loadSession(params);
+
+        await Promise.all([loading, agent[end]({ sessionId: params.sessionId })]);
+
+        expect(closeSpy).toHaveBeenCalledOnce();
+        expect((agent as unknown as { sessions: object }).sessions).toEqual({});
+      },
+    );
+
+    it("reuses a live session that a session/new resumes", async () => {
+      const cwd = process.cwd();
+      const { sessionId } = await agent.newSession({ cwd, mcpServers: [] });
+
+      await agent.newSession({
+        cwd,
+        mcpServers: [],
+        _meta: { claudeCode: { options: { resume: sessionId } } },
+      });
+
+      expect(queryStarts).toBe(1);
+    });
+  });
+
+  it("closes the query of a session start that ends after dispose, and registers no session", async () => {
+    const starting = agent.newSession({ cwd: process.cwd(), mcpServers: [] });
+
+    await agent.dispose();
+
+    await expect(starting).rejects.toThrow("session has ended");
+    expect(closeSpy).toHaveBeenCalledOnce();
+    expect((agent as unknown as { sessions: object }).sessions).toEqual({});
   });
 
   describe("Remote Control at session start", () => {
@@ -3497,6 +3599,40 @@ describe("createSession options merging", () => {
           expect(updates.filter(neutralEnd)).toHaveLength(1);
         },
       );
+
+      // v0.118.1 (#1848) puts `rewind` on the replayed cursors of a client that declares
+      // `session.rewind` with `session.cursors`. The neutral end event still ends the
+      // replay, after every cursor update.
+      it("ends the neutral replay after the rewind cursors of a client of session/rewind", async () => {
+        sessionMessages = [userMessage("u1", "first"), userMessage("u2", "second")];
+        const updates: SessionNotification[] = [];
+        let atResponse: SessionNotification[] = [];
+        await (
+          await endAgent(updates, undefined, {
+            session: { cursors: {}, rewind: {} },
+            _meta: { loadReplayEnd: { version: 1 } },
+          } as ClientCapabilities)
+        )
+          .loadSession({
+            sessionId: "replay-probe",
+            cwd: process.cwd(),
+            mcpServers: [],
+            _meta: { loadReplayEnd: { id: "load-r" } },
+          })
+          .then(() => (atResponse = [...updates]));
+
+        const cursors = atResponse.filter(
+          ({ update }) => update.sessionUpdate === ("cursor_update" as string),
+        );
+        expect(cursors.some(({ update }) => (update as any).capabilities?.rewind)).toBe(true);
+        expect(atResponse.at(-1)).toEqual({
+          sessionId: "replay-probe",
+          update: {
+            sessionUpdate: "session_info_update",
+            _meta: { loadReplayEnd: { version: 1, id: "load-r" } },
+          },
+        });
+      });
 
       // The end event echoes the load's id only when it is a non-empty string
       // of at most 256 characters; without one it still ends the replay.

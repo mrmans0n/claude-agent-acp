@@ -228,6 +228,51 @@ describe.each([
   });
 });
 
+describe("fork of a source without a transcript", () => {
+  const unwritten = { messageIdForGrouping, sourceIsUnwritten: () => true };
+
+  it("copies nothing for a live source that was never prompted", async () => {
+    const unprompted = randomUUID();
+
+    const result = await forkSession(
+      { sessionId: unprompted, cwd: destinationCwd, mcpServers: [] },
+      unwritten,
+    );
+
+    expect(result).toEqual({ sessionId: expect.any(String), copied: false });
+    expect(result.sessionId).not.toBe(unprompted);
+    expect(await fs.readdir(path.dirname(sourceFile))).toEqual([path.basename(sourceFile)]);
+  });
+
+  it("copies the transcript of an unwritten source whose first turn wrote one", async () => {
+    const result = await forkSession({ sessionId, cwd: destinationCwd, mcpServers: [] }, unwritten);
+
+    expect(result.copied).toBe(true);
+    expect(await getSessionMessages(result.sessionId)).toHaveLength(4);
+  });
+
+  // A neutral `_meta.forkPoint` names a fork point, so an unwritten source
+  // gets no empty fork for it; a copied fork keeps the neutral `_meta`.
+  it("forks no empty session at a neutral fork point, and copies one with its _meta", async () => {
+    const neutralUnwritten = { ...unwritten, neutralForkPoint: true };
+    const atPoint = (source: string) => ({
+      sessionId: source,
+      cwd: destinationCwd,
+      mcpServers: [],
+      _meta: { forkPoint: { messageId: "msg_first" } },
+    });
+
+    await expect(forkSession(atPoint(randomUUID()), neutralUnwritten)).rejects.toMatchObject({
+      code: -32002,
+    });
+    expect(await forkSession(atPoint(sessionId), neutralUnwritten)).toEqual({
+      sessionId: expect.any(String),
+      copied: true,
+      _meta: { forkPoint: { boundary: "message", messageId: "msg_first", matchedBy: "id" } },
+    });
+  });
+});
+
 describe("fork at a session cursor", () => {
   /** The entries of the source transcript, as `getSessionMessages` returns its active chain. */
   const history = () => getSessionMessages(sessionId, { dir: sourceCwd });
