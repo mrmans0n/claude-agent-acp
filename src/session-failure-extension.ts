@@ -1,4 +1,5 @@
 import type { ClientCapabilities, SessionNotification } from "@agentclientprotocol/sdk/unstable";
+import type { SDKRateLimitInfo } from "@anthropic-ai/claude-agent-sdk";
 import {
   getSessionMessages,
   type SDKAPIRetryMessage,
@@ -64,6 +65,10 @@ export type PublishedSessionFailure = {
    *  "2026-12-12T02:10:00.000Z": the earliest time a retry can pass. Only on a
    *  turn that got `-32003` (see `QuotaStatusReporter.exceededReset`). */
   resetsAt?: string;
+  /** The rate limit a `rate_limited` failure hit, from the turn's latest
+   *  `rate_limit_event`: its `status` and `resetsAt` say whether and when the
+   *  account can run again. Sent in the client-neutral form only. */
+  rateLimit?: SDKRateLimitInfo;
   actions: AirSessionFailureAction[];
   recoveryPolicy: SessionFailureRecoveryPolicy;
 };
@@ -76,6 +81,7 @@ type SessionFailureOptions = {
   severity?: AirSessionFailureSeverity;
   reason?: string;
   resetsAt?: string;
+  rateLimit?: SDKRateLimitInfo;
 };
 
 export type SessionFailureState = {
@@ -226,6 +232,7 @@ export function sessionFailureMeta(failure: PublishedSessionFailure, form: Sessi
           version: NEUTRAL_SESSION_FAILURE_VERSION,
           ...record,
           kind: failure.kind,
+          ...(failure.rateLimit ? { rateLimit: failure.rateLimit } : {}),
         },
       }
     : withAirMeta(undefined, AIR_SESSION_FAILURE_CAPABILITY, record);
@@ -445,6 +452,7 @@ export class SessionFailureController {
       ...(failureOptions.details ? { details: failureOptions.details } : {}),
       ...(reason ? { reason } : {}),
       ...(failureOptions.resetsAt ? { resetsAt: failureOptions.resetsAt } : {}),
+      ...(failureOptions.rateLimit ? { rateLimit: failureOptions.rateLimit } : {}),
       actions: failureOptions.severity === "warning" ? [] : policy.actions,
       recoveryPolicy: sessionFailureRecoveryPolicy(
         kind,
