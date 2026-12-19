@@ -158,7 +158,12 @@ import {
   clientSupportsAirCapability,
   withAirMeta,
 } from "../air-extension.js";
-import { defaultSessionWriters } from "./session-writers.js";
+import {
+  clientOptsIntoNeutralSessionWriterGuard,
+  defaultSessionWriters,
+  NEUTRAL_SESSION_WRITER_GUARD_KEY,
+  neutralSessionWriterGuardCapability,
+} from "./session-writers.js";
 import * as sessionIndex from "./session-index.js";
 import type {
   BatchGetSessionsRequest,
@@ -2128,6 +2133,9 @@ export class ClaudeAcpAgent {
           ...(clientOptsIntoNeutralForkPoint(this.clientCapabilities)
             ? { [NEUTRAL_FORK_POINT_KEY]: neutralForkPointCapability() }
             : {}),
+          ...(clientOptsIntoNeutralSessionWriterGuard(this.clientCapabilities)
+            ? { [NEUTRAL_SESSION_WRITER_GUARD_KEY]: neutralSessionWriterGuardCapability() }
+            : {}),
           // ACP v1 only, like `_session/rewind` itself.
           ...(clientOptsIntoNeutralSessionRewind(this.clientCapabilities)
             ? { [NEUTRAL_SESSION_REWIND_KEY]: neutralSessionRewindCapability() }
@@ -2642,11 +2650,11 @@ export class ClaudeAcpAgent {
     }
   }
 
-  /** Whether the client declared `sessionWriterGuard`. */
+  /** Whether the client declared `sessionWriterGuard`, as AIR or client-neutral. */
   private guardsWriters(): boolean {
-    return clientSupportsAirCapability(
-      this.clientCapabilities,
-      AIR_SESSION_WRITER_GUARD_CAPABILITY,
+    return (
+      clientSupportsAirCapability(this.clientCapabilities, AIR_SESSION_WRITER_GUARD_CAPABILITY) ||
+      clientOptsIntoNeutralSessionWriterGuard(this.clientCapabilities)
     );
   }
 

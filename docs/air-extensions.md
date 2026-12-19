@@ -2535,6 +2535,7 @@ The registry has no parent pid. So the agent records the pid of each Claude Code
 
 - **Held**: a live record has the session, and the record is not of a process of this agent.
 - The agent advertises `sessionWriterGuard`. A client that declares it gets a refusal of `session/load`, `session/resume`, `session/prompt` and an idle steer of a held session. A refused prompt also closes the Claude Code process of the agent: the other process is the newer act of the user.
+- A client that is not AIR declares it with `clientCapabilities._meta.sessionWriterGuard: { "version": 1 }` and gets `_meta.sessionWriterGuard: { "version": 1 }` back in the initialize response. It gets the same refusals.
 - A client that does not declare `sessionWriterGuard` loads and prompts a held session as before.
 
 The refusal has the form that the Codex adapter uses for the same case:
