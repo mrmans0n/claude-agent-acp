@@ -14,7 +14,6 @@ import type { AcpClient } from "../../acp-client.js";
 import { ClaudeAcpAgent } from "../../v1/acp-agent.js";
 import { LiveSessionRegistry } from "../../session-index/live-registry.js";
 import { SessionWriters } from "../../v1/session-writers.js";
-import { initializeClient } from "../helpers.js";
 import { mockSessionState } from "./session-doubles.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
@@ -82,15 +81,21 @@ describe("the writer guard", () => {
     );
   /** A pid of a process that ended. */
   const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;
-  const newAgent = async (capabilities: string[]) => {
+  const newAgent = async (capabilities: string[] | "neutral") => {
     await agent?.dispose();
     agent = new ClaudeAcpAgent(
       { sessionUpdate: async (_update: SessionNotification) => {} } as unknown as AcpClient,
       { log: () => {}, error: () => {} },
     );
-    await initializeClient(agent, {
-      _meta: { jetbrains: { air: { version: 1, capabilities } } },
-    } as ClientCapabilities);
+    return agent.initialize({
+      protocolVersion: 1,
+      clientCapabilities: {
+        _meta:
+          capabilities === "neutral"
+            ? { sessionWriterGuard: { version: 1 } }
+            : { jetbrains: { air: { version: 1, capabilities } } },
+      } as ClientCapabilities,
+    });
   };
   const load = () => agent.loadSession({ sessionId, cwd, mcpServers: [] });
   const resume = () => agent.resumeSession({ sessionId, cwd, mcpServers: [] });
@@ -136,6 +141,17 @@ describe("the writer guard", () => {
     await register(process.pid);
     const starts = stubStart();
 
+    await expect(load()).rejects.toMatchObject(refusal);
+    await expect(resume()).rejects.toMatchObject(refusal);
+    for (const start of starts) expect(start).not.toHaveBeenCalled();
+  });
+
+  it("refuses a held session for a client that declared the client-neutral form", async () => {
+    const initialized = await newAgent("neutral");
+    await register(process.pid);
+    const starts = stubStart();
+
+    expect(initialized._meta?.sessionWriterGuard).toEqual({ version: 1 });
     await expect(load()).rejects.toMatchObject(refusal);
     await expect(resume()).rejects.toMatchObject(refusal);
     for (const start of starts) expect(start).not.toHaveBeenCalled();
