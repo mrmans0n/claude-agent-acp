@@ -346,14 +346,6 @@ const CLAUDE_PATCHES = [
     ],
     tests: ["src/tests/async-tasks.test.ts"],
   },
-  {
-    name: "neutral-session-writer-guard",
-    identityCommit: "c67695333102d548f85d14271b029d84dfbd7572",
-    commit: "c67695333102d548f85d14271b029d84dfbd7572",
-    upstreamPr: null,
-    files: ["docs/air-extensions.md", "src/v1/acp-agent.ts", "src/v1/session-writers.ts"],
-    tests: ["src/tests/v1/session-writers.test.ts"],
-  },
 ];
 
 afterEach(() => {

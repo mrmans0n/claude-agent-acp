@@ -1,6 +1,6 @@
 {
   "version": 1,
-  "baseTag": "v0.118.1",
+  "baseTag": "v0.119.0",
   "patches": [
     {
       "name": "goal-capability-opt-in",
@@ -11,8 +11,8 @@
       "tests": ["src/tests/v1/acp-agent.test.ts"],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
         "originalCommit": "3ef11740a80a9d09fa230303ea967b185949abe9",
         "decision": "retain"
       },
@@ -45,8 +45,8 @@
       "tests": ["src/tests/async-tasks.test.ts", "src/tests/v1/acp-agent.test.ts"],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
         "originalCommit": "68a4d4549650e9afa4733f081d08ed0e5485fcba",
         "decision": "retain"
       },
@@ -113,8 +113,8 @@
         "631473538927a7c80ada921dcd3a962f7dbbc7bc"
       ],
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
         "originalCommit": "8e3013882163838961d1cfeb6d48846b3dbcc6a5",
         "decision": "retain"
       }
@@ -140,8 +140,8 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
         "originalCommit": "9941bff8ff64e2a3a31320d83d712e6fe95fb621",
         "decision": "retain"
       },
@@ -271,11 +271,10 @@
         "bd4f1b768bd49e1bd5374e55be2ab65041b92891"
       ],
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "bd4f1b768bd49e1bd5374e55be2ab65041b92891",
-        "decision": "adapt",
-        "replacementCommit": "1da5361d4396c99d5f05119ff9f3ba482e4549b0"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "1da5361d4396c99d5f05119ff9f3ba482e4549b0",
+        "decision": "retain"
       }
     },
     {
@@ -298,11 +297,10 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "220d3ff3824b3c2490b896e4df7d36b02b274ea8",
-        "decision": "adapt",
-        "replacementCommit": "4054e44887339a6ff78dc9b12e811bbaf271aeeb"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "4054e44887339a6ff78dc9b12e811bbaf271aeeb",
+        "decision": "retain"
       },
       "retiredCommits": [
         "02b732ee3e12c65f702a743401af97a334dfce9f",
@@ -343,11 +341,10 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "a0dd1b5588deef86aec1464e117811bd1699626b",
-        "decision": "adapt",
-        "replacementCommit": "cbfab551a8ea5cc5d0089868815ee8dac5a62920"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "cbfab551a8ea5cc5d0089868815ee8dac5a62920",
+        "decision": "retain"
       },
       "retiredCommits": [
         "c89808edcdfcddf7fdc6c8a8fd99e6c3532e1c8d",
@@ -386,11 +383,10 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "63a2223c0c8bdf571bcd8bbb1241f731b298bec4",
-        "decision": "adapt",
-        "replacementCommit": "4ac3f631450bc664c96f2c2b17d7126f993e576c"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "4ac3f631450bc664c96f2c2b17d7126f993e576c",
+        "decision": "retain"
       },
       "retiredCommits": [
         "11faafe89f8de72118ce60df09e1ae480c4499bc",
@@ -430,11 +426,10 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "1e39a2b30b138412ba9ba5d4acb479a2f134901a",
-        "decision": "adapt",
-        "replacementCommit": "22a5d30b2cfafe64686c9ecc643210e972b0d01a"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "22a5d30b2cfafe64686c9ecc643210e972b0d01a",
+        "decision": "retain"
       },
       "retiredCommits": [
         "48f68190febed509f4fa8d24d62b742430a714e7",
@@ -474,11 +469,10 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "9ff98f36f45c67b698c7bba1e50768722d273eb4",
-        "decision": "adapt",
-        "replacementCommit": "baf6197155ff8b87f2f9f072d9746ff165ec73d4"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "baf6197155ff8b87f2f9f072d9746ff165ec73d4",
+        "decision": "retain"
       },
       "retiredCommits": [
         "591bd918a4540fc37f7cfd1d7eae42636bf723f9",
@@ -517,11 +511,10 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "48d788563b14c80e25116cce483c235ce3450ce7",
-        "decision": "adapt",
-        "replacementCommit": "d84a0d5665cbb0363005b1ce1cb2f28c6e8d933e"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "d84a0d5665cbb0363005b1ce1cb2f28c6e8d933e",
+        "decision": "retain"
       },
       "retiredCommits": [
         "6fdbdcc5bbc42124daa06ad60b81f85d7abbe758",
@@ -556,11 +549,10 @@
       "tests": ["src/tests/v1/acp-agent.test.ts", "src/tests/v2/acp-v2.test.ts"],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "9d50df789ed596edcce39a9c245d77eaa0fa0916",
-        "decision": "adapt",
-        "replacementCommit": "cd76bbc816c7b8e37d1f17edf4127049cd0f0e85"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "cd76bbc816c7b8e37d1f17edf4127049cd0f0e85",
+        "decision": "retain"
       },
       "retiredCommits": [
         "f0575103dc41baca51afee91ae9a63f8805412d3",
@@ -598,11 +590,10 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "e5ea9d864773e0703ccd86d8bcdf61ca871ae818",
-        "decision": "adapt",
-        "replacementCommit": "a2b3bd3cbd3c96ca9d5dfe96e9ebfdb49753a4a1"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "a2b3bd3cbd3c96ca9d5dfe96e9ebfdb49753a4a1",
+        "decision": "retain"
       },
       "retiredCommits": [
         "dfb31b948a4a53f6da2feb4d23c2e3eca22193c9",
@@ -643,11 +634,10 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "1ebeb9930cad59a48dc4c170ec0cc72f80d84da1",
-        "decision": "adapt",
-        "replacementCommit": "19a3e230f319f45bdabe482df8dca519bec7365e"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "19a3e230f319f45bdabe482df8dca519bec7365e",
+        "decision": "retain"
       },
       "retiredCommits": [
         "6f95b38665472c9c6a58a17a68654911cf5b387f",
@@ -678,11 +668,10 @@
       "tests": ["src/tests/v1/session-rewind.test.ts"],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "6e60fa1df074d4d22d7c7970f8625f62cd11f684",
-        "decision": "adapt",
-        "replacementCommit": "b79aa4cfd9e7a4b7a5ec371945075554dd41d3be"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "b79aa4cfd9e7a4b7a5ec371945075554dd41d3be",
+        "decision": "retain"
       },
       "retiredCommits": [
         "7813e3624c27dc192c6425b69e0b943e1dfa8c9f",
@@ -707,8 +696,8 @@
       ],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
         "originalCommit": "d1b4188563e6f516e83fad14076d25721eea732d",
         "decision": "retain"
       }
@@ -730,11 +719,10 @@
         "73a5a2447aa35ecae63db7b92e20c102afe21617"
       ],
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "73a5a2447aa35ecae63db7b92e20c102afe21617",
-        "decision": "adapt",
-        "replacementCommit": "f2a8b95d6185b474afc9654810ff102b879200c7"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "f2a8b95d6185b474afc9654810ff102b879200c7",
+        "decision": "retain"
       }
     },
     {
@@ -760,11 +748,10 @@
         "938ef907a1ad665da55ff188cb49d42dcfb8658b"
       ],
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
-        "originalCommit": "938ef907a1ad665da55ff188cb49d42dcfb8658b",
-        "decision": "adapt",
-        "replacementCommit": "7fa94229dffd9fa5e24e09837913925ee1fcb8c8"
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "7fa94229dffd9fa5e24e09837913925ee1fcb8c8",
+        "decision": "retain"
       }
     },
     {
@@ -781,8 +768,8 @@
       "tests": ["src/tests/async-tasks.test.ts"],
       "disposition": "active",
       "lastResolution": {
-        "fromTag": "v0.117.1",
-        "toTag": "v0.118.1",
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
         "originalCommit": "0e22b5b1890d1877c9de2ece4c5ab18f676d983a",
         "decision": "retain"
       },
@@ -795,7 +782,13 @@
       "upstreamPr": null,
       "files": ["docs/air-extensions.md", "src/v1/acp-agent.ts", "src/v1/session-writers.ts"],
       "tests": ["src/tests/v1/session-writers.test.ts"],
-      "disposition": "active"
+      "disposition": "active",
+      "lastResolution": {
+        "fromTag": "v0.118.1",
+        "toTag": "v0.119.0",
+        "originalCommit": "c67695333102d548f85d14271b029d84dfbd7572",
+        "decision": "retain"
+      }
     }
   ],
   "retiredCommits": [
@@ -829,7 +822,8 @@
     "b3454178dfa6779cb9889c2bef82a2ff6314c663",
     "8879e7f35233a7b4043d6c090c31b5e3f869fe21",
     "37b4f74ef84ac01904989d30cc2bba8759850b3c",
-    "ada03ee44e869d725cb80ea3ad34c86d6cb5659b"
+    "ada03ee44e869d725cb80ea3ad34c86d6cb5659b",
+    "898ca8171c17d2fe0b4adc1e40e8fd68b23f5f25"
   ],
   "preservedTransitions": [
     {

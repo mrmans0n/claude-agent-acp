@@ -248,15 +248,6 @@ workflow's `async_task_progress` now carries `workflow { phases, agents }`, the 
 parsed list, whenever it differs from the last one sent. Alas lists it under the
 workflow's background task. Clients without async tasks see no change.
 
-The neutral-session-writer-guard patch gives the AIR writer guard to a client that is not
-AIR. It opts in with `clientCapabilities._meta.sessionWriterGuard: { "version": 1 }`, gets
-`_meta.sessionWriterGuard: { "version": 1 }` back, and then `session/load`,
-`session/resume`, `session/prompt` and an idle steer of a session that another live Claude
-Code process holds fail with `-32600` and `data.reason: "thread_active_writer"`, as they do
-for AIR and in the Codex adapter. Alas uses it to follow such a session read-only with
-`_session/read` instead of writing a transcript that a terminal also writes. Clients that do
-not opt in see no change.
-
 For each target release, `scripts/audit-downstream-patches.mjs` classifies every
 patch:
 
