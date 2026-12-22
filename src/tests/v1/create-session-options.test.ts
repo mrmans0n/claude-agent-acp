@@ -717,18 +717,54 @@ describe("createSession options merging", () => {
   describe("the predicted follow-up prompt", () => {
     const AIR = { _meta: { jetbrains: { air: { version: 1, capabilities: [] } } } };
     const ADVERTISED = { session: { promptSuggestions: {} } };
+    const NEUTRAL = { _meta: { promptSuggestions: { version: 1 } } };
 
     // Claude Code spends a request per turn on a prediction: only a client
     // that gets the prediction has it on.
     it.each<[string, ClientCapabilities, true | undefined]>([
       ["AIR", AIR as ClientCapabilities, true],
       ["a client that advertises session.promptSuggestions", ADVERTISED, true],
+      ["a client of the client-neutral form", NEUTRAL, true],
       ["no other client", {}, undefined],
     ])("asks the SDK for it for %s", async (_, clientCapabilities, asked) => {
       await agent.initialize({ protocolVersion: 1, clientCapabilities });
       await agent.newSession({ cwd: process.cwd(), mcpServers: [] });
 
       expect(capturedOptions!.promptSuggestions).toBe(asked);
+    });
+
+    // The session keeps the prediction state (`PromptSuggestions`) for those
+    // clients only. The client-neutral form gets no prediction for a turn
+    // whose prompt named no request id; the other forms get every turn's.
+    it.each<[string, ClientCapabilities, number | undefined]>([
+      ["AIR", AIR as ClientCapabilities, 1],
+      ["a client that advertises session.promptSuggestions", ADVERTISED, 1],
+      ["a client of the client-neutral form", NEUTRAL, 0],
+      ["no other client", {}, undefined],
+    ])("keeps the prediction state for %s", async (_, clientCapabilities, sent) => {
+      await agent.initialize({ protocolVersion: 1, clientCapabilities });
+      const { sessionId } = await agent.newSession({ cwd: process.cwd(), mcpServers: [] });
+
+      const state = agent.sessions[sessionId]?.promptSuggestions;
+      state?.resultArrived();
+      expect(state?.suggested("Run the tests", false).length).toBe(sent);
+    });
+
+    // v0.119.1 (#1874) gives the v1 sessions map no prototype, so the session id
+    // `__proto__` names no live session: its load starts a session like any other, and
+    // that session keeps the prediction state of a client of the client-neutral form.
+    it("keeps the prediction state for a client of the client-neutral form in a session loaded as __proto__", async () => {
+      await agent.initialize({ protocolVersion: 1, clientCapabilities: NEUTRAL });
+      await agent.loadSession({ sessionId: "__proto__", cwd: process.cwd(), mcpServers: [] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(Object.hasOwn(agent.sessions, "__proto__")).toBe(true);
+      const state = agent.sessions["__proto__"].promptSuggestions;
+      state?.prompted("prompt-1");
+      state?.resultArrived();
+      const sent = state?.suggested("Run the tests", false);
+      expect(sent).toHaveLength(1);
+      expect(JSON.stringify(sent)).toContain('"id":"prompt-1"');
     });
 
     it("lets a caller turn it off", async () => {
@@ -768,6 +804,45 @@ describe("createSession options merging", () => {
 
     expect((capturedOptions as Record<string, unknown>)[option]).toBe(own ?? byDefault);
   });
+
+  // v0.108.0 (#1647) sets the MCP delivery next to the predicted follow-up
+  // prompt, and v0.109.0 (#1669) the settings delivery with it, before the
+  // caller's options, which win over all three. Since v0.114.0 (#1741) both
+  // go over stdin to every Claude Code, a CLAUDE_CODE_EXECUTABLE one too.
+  it.each([
+    ["a client of the client-neutral form", { _meta: { promptSuggestions: { version: 1 } } }, true],
+    ["any other client", {}, false],
+  ])(
+    "sets the MCP and settings delivery next to the predicted follow-up prompt of %s",
+    async (_label, clientCapabilities, predicts) => {
+      await agent.initialize({ protocolVersion: 1, clientCapabilities });
+      await agent.newSession({ cwd: process.cwd(), mcpServers: [] });
+      expect(capturedOptions!.promptSuggestions).toBe(predicts ? true : undefined);
+      expect(capturedOptions).toMatchObject({
+        mcpServersDelivery: "initialize",
+        settingsDelivery: "initialize",
+      });
+
+      await agent.newSession({
+        cwd: process.cwd(),
+        mcpServers: [],
+        _meta: {
+          claudeCode: {
+            options: {
+              promptSuggestions: !predicts,
+              mcpServersDelivery: "argv",
+              settingsDelivery: "argv",
+            },
+          },
+        },
+      });
+      expect(capturedOptions).toMatchObject({
+        promptSuggestions: !predicts,
+        mcpServersDelivery: "argv",
+        settingsDelivery: "argv",
+      });
+    },
+  );
 
   it("defaults tools to claude_code preset when not provided", async () => {
     await agent.newSession({
