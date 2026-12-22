@@ -67,7 +67,6 @@ import {
   TRANSCRIPT_TEXT_SNAPSHOT_KEY,
   type TranscriptTextMode,
 } from "./transcript-text.js";
-import { AIR_SESSION_INDEX_META, type SessionIndexMeta } from "./meta.js";
 
 export const SESSION_RENAME_METHOD = "_session/rename";
 export const SESSION_ARCHIVE_METHOD = "_session/archive";
@@ -156,47 +155,46 @@ export type ListScope = {
   includeWorktrees: boolean;
 };
 
-function archivedFilter(list: Record<string, unknown>, metaPath: string): ArchivedFilter {
+function archivedFilter(list: Record<string, unknown>): ArchivedFilter {
   // Omitted or null is `unarchived`.
   const value = list.archived ?? "unarchived";
   if (!ARCHIVED_FILTERS.includes(value as ArchivedFilter)) {
     throw RequestError.invalidParams(
       { archived: value },
-      `${metaPath}.list.archived must be "unarchived", "archived" or "all"`,
+      '_meta.jetbrains.air.list.archived must be "unarchived", "archived" or "all"',
     );
   }
   return value as ArchivedFilter;
 }
 
-function optionalBoolean(list: Record<string, unknown>, key: string, metaPath: string): boolean {
+function optionalBoolean(list: Record<string, unknown>, key: string): boolean {
   // Omitted or null is false.
   const value = list[key] ?? false;
   if (typeof value !== "boolean") {
-    throw RequestError.invalidParams({ [key]: value }, `${metaPath}.list.${key} must be a boolean`);
+    throw RequestError.invalidParams(
+      { [key]: value },
+      `_meta.jetbrains.air.list.${key} must be a boolean`,
+    );
   }
   return value;
 }
 
-/** `_meta.jetbrains.air.list` (or `_meta.sessionIndex.list`) of a list request. */
-export function parseListOptions(
-  meta: unknown,
-  namespace: SessionIndexMeta = AIR_SESSION_INDEX_META,
-): ListOptions {
-  const metaPath = namespace.path;
-  const list = asRecord(namespace.read(meta)?.list);
+/** `_meta.jetbrains.air.list` of a list request. */
+export function parseListOptions(meta: unknown): ListOptions {
+  const list = asRecord(airExtensionMeta(meta)?.list);
   // Omitted or null is the default; an integer of at least 1 is clamped;
   // anything else is invalid.
   const raw = list.limit ?? DEFAULT_LIST_LIMIT;
   if (typeof raw !== "number" || !Number.isInteger(raw) || raw < 1) {
     throw RequestError.invalidParams(
       { limit: raw },
-      `${metaPath}.list.limit must be an integer of at least 1`,
+      "_meta.jetbrains.air.list.limit must be an integer of at least 1",
     );
   }
   return {
     limit: Math.min(MAX_LIST_LIMIT, raw),
-    archived: archivedFilter(list, metaPath),
-    includeWorktrees: optionalBoolean(list, "includeWorktrees", metaPath),
+    archived: archivedFilter(list),
+    includeWorktrees: optionalBoolean(list, "includeWorktrees"),
   };
 }
 
@@ -479,8 +477,6 @@ export type SessionIndexDeps = {
     "debounceMs" | "maxWaitMs" | "rescanMs" | "minSessionIntervalMs"
   >;
   logError: (message: string, error: unknown) => void;
-  /** Where rows and list requests carry the index metadata; AIR's by default. */
-  meta?: SessionIndexMeta;
 };
 
 export class SessionIndexService {
@@ -516,7 +512,7 @@ export class SessionIndexService {
     params: ListSessionsRequest,
     own: (sessionId: string) => OwnSessionState | undefined,
   ): Promise<ListSessionsResponse> {
-    const { limit, archived, includeWorktrees } = parseListOptions(params._meta, this.deps.meta);
+    const { limit, archived, includeWorktrees } = parseListOptions(params._meta);
     const cwd = params.cwd ?? null;
     const scope: ListScope = { cwd, archived, includeWorktrees };
     const after =
@@ -537,9 +533,7 @@ export class SessionIndexService {
     const sessions = rows
       // A fork whose fork response is not out yet is left out, as in the list subscriptions.
       .filter((row) => !this.forkHolds.isHeld(row.sessionId))
-      .map((row) =>
-        sessionInfoOf(row, own(row.sessionId), live.get(row.sessionId), now, this.deps.meta),
-      );
+      .map((row) => sessionInfoOf(row, own(row.sessionId), live.get(row.sessionId), now));
     const last = rows[rows.length - 1];
     return hasMore && last ? { sessions, nextCursor: encodeListCursor(last, scope) } : { sessions };
   }
@@ -557,7 +551,7 @@ export class SessionIndexService {
     const rows = await this.index.getSessions(sessionIds, transcriptText?.cwd);
     signal?.throwIfAborted();
     const sessions = rows.map((row) =>
-      sessionInfoOf(row, own(row.sessionId), live.get(row.sessionId), now, this.deps.meta),
+      sessionInfoOf(row, own(row.sessionId), live.get(row.sessionId), now),
     );
     const row = rows[0];
     const session = sessions[0];
@@ -772,7 +766,6 @@ export class SessionIndexService {
       notify: (changes) => this.deps.notifyListChanges?.(changes) ?? Promise.resolve(),
       forkHolds: this.forkHolds,
       logError: this.deps.logError,
-      meta: this.deps.meta,
       ...this.deps.listSubscriptionTiming,
     });
     return this.subscriptions.subscribe(cwd);

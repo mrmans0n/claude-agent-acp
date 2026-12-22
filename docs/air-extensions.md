@@ -56,7 +56,7 @@ Each extension is shaped so that it can become a first-class ACP API later.
 ## Compatibility rule
 
 An AIR client declares `initialize.clientCapabilities._meta.jetbrains.air` (see [Client declaration](#client-declaration)).
-Every extension in this document except [Goal](#goal) and the provider-neutral forms of [Async tasks](#async-tasks) and the [Session index](#client-neutral-session-index) applies only to an AIR client.
+Every extension in this document except [Goal](#goal) and the provider-neutral form of [Async tasks](#async-tasks) applies only to an AIR client.
 
 A client that does not declare `_meta.jetbrains.air` is not AIR. Zed is such a client.
 It gets the same information in the same fields as from the upstream adapter:
@@ -66,7 +66,7 @@ It gets the same information in the same fields as from the upstream adapter:
 - the keys of other teams: `steering`, `quota`, `authStatus`, and `gateway`.
 
 It gets no key that exists only for AIR.
-It gets no `_meta.jetbrains.air` key at all. A client that opts into the goal, async task or session index extension receives the provider-neutral top-level `_meta.goal`, `_meta["async-tasks"]` or `_meta.sessionIndex`; other removed upstream copies of AIR keys remain absent (see [Removed keys](#removed-keys)).
+It gets no `_meta.jetbrains.air` key at all. A client that opts into the goal or async task extension receives the provider-neutral top-level `_meta.goal` or `_meta["async-tasks"]`; other removed upstream copies of AIR keys remain absent (see [Removed keys](#removed-keys)).
 
 The adapter leaves out only repeated data for such a client:
 
@@ -128,12 +128,6 @@ A non-AIR client opts into async tasks only with the literal boolean `true`:
 
 `false`, a string, an object, an array, `null`, or a missing key does not opt in. If the client declares `_meta.jetbrains.air`, it is an AIR client and only the AIR `asyncTasks` capability controls this extension; adding the top-level neutral flag cannot bypass a missing AIR capability.
 
-A non-AIR client opts into the session index with a versioned top-level object (see [Client-neutral session index](#client-neutral-session-index)):
-
-```json
-{ "clientCapabilities": { "_meta": { "sessionIndex": { "version": 1 } } } }
-```
-
 ### Agent declaration
 
 The `initialize` response of an AIR client carries the agent side of the extension:
@@ -171,7 +165,7 @@ The `initialize` response of an AIR client carries the agent side of the extensi
 
 The agent list does not depend on the capabilities that AIR declares, except `sessionIndex` and `sessionTranscriptText`: the agent lists `sessionIndex`, together with `sessionBatchGet`, `sessionArchive`, `sessionRename`, `sessionListSubscribe` and `sessionWorktrees`, only for a client that declared `sessionIndex`. It also lists `sessionTranscriptText` when that client declared it.
 An extension is active only when the client declared its capability. The client does not declare `sessionBatchGet`, `sessionArchive`, `sessionRename`, `sessionListSubscribe` and `sessionWorktrees`.
-The response to a client that is not AIR has no `_meta.jetbrains` key. An opted-in non-AIR client receives the same `goal` capability at top-level `_meta.goal`, the async task capability at top-level `_meta["async-tasks"]`, and the session index capabilities at top-level `_meta.sessionIndex`:
+The response to a client that is not AIR has no `_meta.jetbrains` key. An opted-in non-AIR client receives the same `goal` capability at top-level `_meta.goal` and the async task capability at top-level `_meta["async-tasks"]`:
 
 ```json
 {
@@ -421,7 +415,6 @@ It applies to an ACP `diff` content block.
 
 The adapter uses patch mode only when the client declares `diffPatch`.
 The agent advertises `diffPatch` to an AIR client.
-A client that is not AIR can opt into the same patches, see [Client-neutral diff patch](#client-neutral-diff-patch).
 Without the client declaration, the adapter sends the standard `oldText` and `newText` values.
 
 ### Diff content
@@ -520,47 +513,6 @@ Claude converts leading tabs and CRLF line endings in those hunks, so they do no
 If the written file is too large, binary, or contains a CR or a byte order mark, the adapter sends the standard diff.
 A created file gets a creation patch.
 
-### Client-neutral diff patch
-
-Any client can get the same patches with top-level `_meta.diffPatch` in place of `_meta.jetbrains.air.diffPatch`.
-It opts in at `initialize` with `clientCapabilities._meta.diffPatch: { "version": 1 }`.
-Only an object whose `version` is an integer of at least 1 opts in; `true`, a string, an array, `null`, a missing `version`, `0` or a fraction enables nothing.
-
-The `initialize` response of an opted-in client carries the agent side at top level, under ACP v1 only:
-
-```json
-{
-  "_meta": {
-    "diffPatch": { "version": 1, "format": "git_patch" }
-  }
-}
-```
-
-A diff block then carries the payload of the AIR form at top level:
-
-```json
-{
-  "type": "diff",
-  "path": "/workspace/src/App.ts",
-  "oldText": null,
-  "newText": "",
-  "_meta": {
-    "diffPatch": {
-      "version": 1,
-      "format": "git_patch",
-      "text": "diff --git a/workspace/src/App.ts b/workspace/src/App.ts\n--- a/workspace/src/App.ts\n+++ b/workspace/src/App.ts\n@@ -1 +1 @@\n-old\n+new\n"
-    }
-  }
-}
-```
-
-- The patch rules, the placeholders, the fallback and the Claude behavior are those of the AIR form: the same approval preview, PostToolUse patch, created-file diff and standard diff.
-- The client keeps the other tool call shapes of a client that is not AIR, such as the whole tool call in a permission request.
-  Only the file text goes: as for AIR, `rawInput` leaves out the `Edit` and `Write` file text that a diff holds, also in the permission request and in the reports of a streaming input.
-  The PostToolUse report of an `Edit` or a `Write` keeps `_meta.claudeCode.toolResponse` without `content`, `originalFile`, `oldString`, `newString`, `structuredPatch` and `gitDiff`.
-- A client that declares both the AIR `diffPatch` and the neutral opt-in gets the neutral form only. Its AIR capability list is unchanged.
-- ACP v2 ignores the opt-in: a v2 diff carries its own git patch.
-
 ## Plan file
 
 AIR shows a plan in one of two modes:
@@ -578,7 +530,6 @@ Claude does not stream a plan, so the adapter never uses the streamed text mode.
 
 The agent advertises `planFile` to an AIR client in the `initialize` response (see [Agent declaration](#agent-declaration)).
 AIR reads `rawInput.planFilePath` only from an agent that advertised `planFile`.
-A client that is not AIR can get the plan file as metadata, see [Client-neutral plan file](#client-neutral-plan-file).
 The adapter sends the path only when the client declares `planFile` too:
 
 ```json
@@ -637,7 +588,6 @@ AIR joins the plan to its review by ID, even when the text includes user edits.
 This link needs no extra metadata.
 The live result and history replay use the same identity.
 The identity does not depend on `planFile`: it also applies when the request carries inline plan text.
-A client with the [client-neutral plan file](#client-neutral-plan-file) gets the same identity.
 Other clients keep the `plan-mode` ID.
 
 ### Fallback
@@ -651,55 +601,6 @@ The plan text goes out as before in these cases:
 `rawInput` then is the SDK input with `plan`, and the input `planFilePath` when it is present.
 AIR then shows the in-memory `plan` text.
 A client that is not AIR always gets the whole SDK input, like upstream.
-
-### Client-neutral plan file
-
-Any client can get the plan identity, the plan file, and the digest of the plan as metadata next to the plan text.
-It opts in at `initialize` with `clientCapabilities._meta.planFile: { "version": 1 }`.
-Only an object whose `version` is an integer of at least 1 opts in; `true`, a string, an array, `null`, a missing `version`, `0` or a fraction enables nothing.
-
-The `initialize` response of an opted-in client carries the agent side at top level, under ACP v1 only:
-
-```json
-{
-  "_meta": {
-    "planFile": { "version": 1 }
-  }
-}
-```
-
-Once the input of an ExitPlanMode holds the plan text, its reports carry top-level `_meta.planFile`:
-
-```json
-{
-  "_meta": {
-    "planFile": {
-      "version": 1,
-      "planId": "plan-mode:toolu_01ABC",
-      "path": "/Users/me/.claude/plans/tidy-plan.md",
-      "sha256": "96e7885d43adc3273af3e9831772f0e76a6823a61bf311ce7f2d564cba5757d5"
-    }
-  }
-}
-```
-
-| Field     | Type    | Meaning                                                                                                                          |
-| --------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
-| `version` | integer | Equals `1`.                                                                                                                      |
-| `planId`  | string  | `plan-mode:<tool-call ID>`, the ID of the approved plan (see [Approved plan identity](#approved-plan-identity)).                 |
-| `path`    | string  | The absolute path of the plan file. Absent when the input names no plan file, or the path is not absolute or not a regular file. |
-| `sha256`  | string  | The lowercase hex SHA-256 of the UTF-8 bytes of the input `plan`, the exact text that the review approves.                       |
-
-- The payload goes on the `tool_call` and its updates, including the result, and on the `toolCall` of the permission request.
-  The streamed input holds no plan, so the first report has no payload, and a report before the input names the file has no `path`.
-- The payload is metadata only. `rawInput` keeps `plan` and `planFilePath`, and `content` keeps the plan text, as for a client without it.
-- The adapter sends no clear call of the plan file.
-- The approved plan has the ID `plan-mode:<tool-call ID>` for the live result and history replay, as for AIR.
-  Its `content` is the approved plan, which includes the user's edits, so its digest can differ from `sha256`.
-- The `path` names a file on the host of the adapter. Claude rewrites the same file in later plan modes of the session, so the file can change after the review.
-  `sha256` tells whether the file still holds the reviewed plan.
-- A client that declares both the AIR `planFile` and the neutral opt-in gets the neutral form only. Its AIR capability list is unchanged.
-- ACP v2 ignores the opt-in.
 
 ## Session hooks
 
@@ -919,33 +820,6 @@ The SDK does not expose enough renderer state for every Claude Code dialog. Vers
 
 When a durable effect cannot be shown honestly, the adapter offers only one-time allow and reject.
 
-### Client-neutral permission presentation
-
-Any client can get the same record at top-level `_meta.permissionPresentation` in place of `_meta.jetbrains.air.permission`.
-It opts in at `initialize` with `clientCapabilities._meta.permissionPresentation: { "version": 1 }`.
-Only an object whose `version` is an integer of at least 1 opts in; `true`, a string, an array, `null`, a missing `version`, `0` or a fraction enables nothing.
-
-The `initialize` response of an opted-in client carries `_meta.permissionPresentation: { "version": 1 }`, under ACP v1 only.
-
-```json
-{
-  "_meta": {
-    "permissionPresentation": {
-      "version": 1,
-      "title": "npm test",
-      "description": "Reason: Needed to verify the change.",
-      "defaultToNo": true
-    }
-  }
-}
-```
-
-- The fields and the client requirements are those of the AIR record. Claude options carry no record.
-- The record is a display hint. `toolCall`, `options`, `outcome` and the `kind` of each option stay authoritative, and the option ids do not change.
-- The client keeps the request tool call of a client that is not AIR.
-- A client that declares AIR too gets both forms.
-- ACP v2 ignores the opt-in: a v2 request has its own `title` and `description`.
-
 ## Goal
 
 The goal extension exposes a long-running, session-scoped objective.
@@ -1028,7 +902,7 @@ A failed command restores the previous state.
 
 After a turn, the Claude Code CLI can predict the prompt the user is likely to send next.
 The adapter asks for it with the SDK option `promptSuggestions: true` and forwards the one prediction of the turn.
-It asks only in a session of AIR, of a client that advertises `session.promptSuggestions` (v1 and v2), or of a client with the [client-neutral opt-in](#client-neutral-predicted-prompt) (v1): a prediction costs a request per turn, and no other client would get it.
+It asks only in a session of AIR or of a client that advertises `session.promptSuggestions`, on v1 and v2: a prediction costs a request per turn, and no other client would get it.
 
 AIR reads the prediction from a `_meta` key outside the AIR namespace, which the adapter used before ACP had an update for it:
 
@@ -1040,7 +914,7 @@ AIR reads the prediction from a `_meta` key outside the AIR namespace, which the
 ```
 
 The key names no vendor.
-The adapter sends it to an AIR client (see the [compatibility rule](#compatibility-rule)) and, on v1, to a client with the client-neutral opt-in below.
+The adapter sends it only to an AIR client; see the [compatibility rule](#compatibility-rule).
 
 Any client that advertises `session.promptSuggestions` gets the same prediction as ACP's unstable `prompt_suggestions_update`, on v1 and v2:
 
@@ -1071,39 +945,6 @@ A prediction the next prompt outran — the user sent it before the adapter read
 The CLI predicts nothing on the first turn of a session, after an API error, in plan mode, and at the account's usage limit, so many turns end with no prediction.
 A client must treat a turn without one as normal.
 A caller can turn the whole feature off with `_meta.claudeCode.options.promptSuggestions: false` on `session/new`; a user can turn it off in Claude Code settings or with `CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false`.
-
-### Client-neutral predicted prompt
-
-A client that is not AIR can get the prediction too.
-It declares `initialize.clientCapabilities._meta.promptSuggestions: {"version": 1}` (any integer version of at least 1), and the agent answers with `_meta.promptSuggestions: {"version": 1}` in the `initialize` response.
-The client then asks per turn: a `session/prompt` that wants the prediction of its turn names an id, a non-empty string of at most 256 characters:
-
-```json
-{ "_meta": { "promptSuggestions": { "id": "<client id of this prompt>" } } }
-```
-
-The prediction of that turn carries the id:
-
-```json
-{
-  "sessionUpdate": "session_info_update",
-  "_meta": {
-    "promptSuggestions": {
-      "suggestions": [{ "text": "Run the tests" }],
-      "id": "<client id of this prompt>"
-    }
-  }
-}
-```
-
-- A prompt without an id gets no prediction.
-- A turn whose prediction says nothing answers the request with `suggestions: []` and the id, so the client can stop waiting.
-  A turn whose CLI predicts nothing at all sends nothing; the client must not wait for it forever.
-- The clear at the next prompt and at a `conversation_reset` carries no id, as above.
-- A prediction the next prompt outran is dropped, as above.
-- A client that declares the AIR form too gets one `_meta` update; it carries the id when the prompt named one.
-- A client that also advertises `session.promptSuggestions` gets `prompt_suggestions_update` too, for every turn and by its own rules; the `_meta` update keeps the rules above.
-- ACP v2 ignores the neutral opt-in.
 
 ## Recommended config values
 
@@ -1183,21 +1024,6 @@ RUN_INTEGRATION_TESTS=true npx vitest run src/tests/model-presentation.test.ts
 
 Review the changes to the Opus entries and labels before you update the version guard.
 The live test only initializes the SDK. It sends no model prompt.
-
-### Client-neutral form
-
-A client that isn't AIR can opt in with `clientCapabilities._meta.recommendedConfigValue: { "version": 1 }`, an object whose `version` is an integer of at least 1, and gets `_meta.recommendedConfigValue: { "version": 1 }` back from `initialize`. ACP v2 ignores the opt-in.
-
-The model selector then carries `_meta.recommendedConfigValue: { "version": 1, "value": "sonnet" }`.
-The value is the row that exactly matches the `resolvedModel` of the SDK `default` entry. Without an exact match there is no record.
-
-This form only names a row. The `default` rows stay, `currentValue` doesn't change, labels and effort settings behave as without the opt-in, and nothing is applied to the SDK.
-
-There is no effort record, because the SDK reports no recommended effort. The `medium` of the AIR form is the adapter's own choice, and the SDK's automatic effort can differ from it.
-
-The model selector's entries carry no `reasoningEfforts` in this form. That key is AIR's (see [Model reasoning efforts](#model-reasoning-efforts)).
-
-A client that declares AIR too gets both records.
 
 ## Model reasoning efforts
 
@@ -1589,7 +1415,6 @@ It returns `{ "stopped": false }` for an unknown, finished, or already stopping 
 
 Standard ACP describes a change from one tool call. It has no complete file list for one prompt turn.
 The version 1 `agentFileChangeReport` extension adds that list.
-A client that is not AIR can get the same list, see [Client-neutral agent file-change report](#client-neutral-agent-file-change-report).
 
 ### Request
 
@@ -1667,64 +1492,6 @@ The client must match the request id.
 It must ignore a duplicate, stale, malformed, or unavailable report.
 Rollback is outside this extension.
 
-### Client-neutral agent file-change report
-
-Any client can get the same report with top-level `_meta` keys in place of `_meta.jetbrains.air`.
-It opts in at `initialize` with `clientCapabilities._meta.agentFileChangeReport: { "version": 1 }`.
-Only an object whose `version` is an integer of at least 1 opts in; `true`, a string, an array, `null`, a missing `version`, `0` or a fraction enables nothing.
-
-The `initialize` response of an opted-in client carries the agent side at top level, under ACP v1 only:
-
-```json
-{
-  "_meta": {
-    "agentFileChangeReport": { "version": 1 }
-  }
-}
-```
-
-As for AIR, the opt-in enables SDK file checkpointing for the session (see [Claude source](#claude-source)).
-A client without the opt-in or the AIR capability gets no checkpointing.
-
-The client adds the request to `session/prompt`, with the rules of [Request](#request):
-
-```json
-{
-  "_meta": {
-    "agentFileChangeReportRequest": { "version": 1, "requestId": "a-unique-request-id" }
-  }
-}
-```
-
-The report goes in a `session_info_update` before the `PromptResponse`, with the fields, limits and timing of [Report](#report) and [Unavailable report](#unavailable-report), and one more field:
-
-```json
-{
-  "sessionUpdate": "session_info_update",
-  "_meta": {
-    "agentFileChangeReport": {
-      "version": 1,
-      "requestId": "a-unique-request-id",
-      "status": "reported",
-      "paths": ["/workspace/src/App.ts"],
-      "declaredComplete": false,
-      "truncated": false,
-      "uncertainty": "The list covers Claude file tools and subagent file edits. It misses edits made by shell commands, generators and background work."
-    }
-  }
-}
-```
-
-| Field         | Type   | Meaning                                                                                                                                                                |
-| ------------- | ------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `uncertainty` | string | A fixed text on every `status: "reported"` report, which says what the list can miss. The client shows it as a caveat and does not parse it. It counts in the 256 KiB. |
-
-- The `unavailable` report has no `uncertainty`.
-- An empty `paths` is not evidence of a turn without changes.
-- A client that declares both the AIR `agentFileChangeReport` and the neutral opt-in gets the neutral form only. Its AIR capability list is unchanged, and the adapter reads the request only at top level.
-- The AIR report has no `uncertainty`, and an AIR client's top-level request is ignored.
-- ACP v2 ignores the opt-in. A v2 AIR client keeps the AIR form, and any other v2 client gets no report and no checkpointing.
-
 ## Session failure
 
 The `sessionFailure` extension sends warnings and errors as durable transcript entries.
@@ -1734,8 +1501,7 @@ They are not assistant text and not temporary banners.
 ### Activation
 
 The extension is active when the client declares `sessionFailure`.
-A client that is not AIR can get the same lane, see [Client-neutral session failure](#client-neutral-session-failure).
-Without either, the existing JSON-RPC errors and transcript text stay unchanged.
+Without it, the existing JSON-RPC errors and transcript text stay unchanged.
 
 ### Record
 
@@ -1886,62 +1652,6 @@ The latest match stays active until a later real model answer proves recovery.
 For a client with the capability, replay suppresses the duplicate assistant text and uses the stored Claude text as `title`.
 A client without the capability gets the original transcript and no typed record.
 
-### Client-neutral session failure
-
-Any client can get the typed failure lane with top-level `_meta.sessionFailure` in place of `_meta.jetbrains.air.sessionFailure`.
-It opts in at `initialize` with `clientCapabilities._meta.sessionFailure: { "version": 1 }`.
-Only an object whose `version` is an integer of at least 1 opts in; `true`, a string, an array, `null`, a missing `version`, `0` or a fraction enables nothing.
-
-The `initialize` response of an opted-in client carries the agent side at top level, under ACP v1 only:
-
-```json
-{
-  "_meta": {
-    "sessionFailure": { "version": 1 }
-  }
-}
-```
-
-The opt-in selects the behavior, not only the place of the payload.
-Everything in this section applies as it does for AIR:
-
-- A terminal failure ends the turn with `stopReason: end_turn` and the record on `PromptResponse._meta`, not with a JSON-RPC rejection.
-- A rejection that still goes out, such as that of a queued turn after a transport loss, has no raw detail.
-- The assistant text of a provider failure is not sent as well as the record.
-- An `api_retry` is a warning record that a terminal failure updates in place.
-- A model fallback notice is an advisory record, unless the client declares `session.notices`.
-- `session/load` replays a usage limit as a record and leaves out the duplicate text.
-- An authentication failure stays the ACP `authRequired` error and gets no record, except a 403 that a new sign-in does not fix, which gets the record with the `reason` `forbidden`.
-
-The record goes in a `session_info_update` or on the `PromptResponse`, with the fields of [Record](#record) and two more:
-
-```json
-{
-  "_meta": {
-    "sessionFailure": {
-      "version": 1,
-      "id": "prompt-uuid:error",
-      "revision": 1,
-      "category": "limit",
-      "severity": "error",
-      "title": "You've hit your individual spend limit · run /usage-credits to ask your admin for a higher limit",
-      "actions": [],
-      "kind": "quota_exhausted"
-    }
-  }
-}
-```
-
-| Field     | Type    | Meaning                                                                                                                                                                                                                                                                                  |
-| --------- | ------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `version` | integer | Equals `1`.                                                                                                                                                                                                                                                                              |
-| `kind`    | string  | The internal failure kind of the adapter: `access_denied`, `advisory`, `bad_request`, `budget_exhausted`, `context_exhausted`, `forbidden`, `internal_error`, `overloaded`, `provider_error`, `quota_exhausted`, `rate_limited`, `transport_lost`, or `worker_shutdown`. An open string. |
-
-- The client ignores a `kind` that it does not know, and must not infer actions from it.
-- A client that declares both the AIR `sessionFailure` and the neutral opt-in gets the neutral form only. Its AIR capability list is unchanged.
-- The AIR record has no `version` and no `kind`.
-- ACP v2 ignores the opt-in. A v2 AIR client keeps the AIR form, and any other v2 client gets no record.
-
 ## Native subagent sessions
 
 The adapter implements ACP's [subagents](https://agentclientprotocol.com/protocol/v1/subagents).
@@ -1977,8 +1687,7 @@ The session index makes `session/list` a bounded, ordered page with row metadata
 ### Activation
 
 AIR declares `sessionIndex` in `_meta.jetbrains.air.capabilities`.
-A client that is not AIR opts in with top-level `_meta.sessionIndex` (see [Client-neutral session index](#client-neutral-session-index)).
-The agent advertises `sessionIndex` only to a client that declared it, on ACP v1 and v2; the client-neutral form only under ACP v1.
+The agent advertises `sessionIndex` only to a client that declared it, on ACP v1 and v2.
 Exactly when it advertises `sessionIndex`, the agent also advertises `sessionBatchGet` (it supports `_session/batch_get`), `sessionArchive` (it supports `_session/archive` and `_session/unarchive`), `sessionRename` (it supports `_session/rename`), `sessionListSubscribe` (it supports `_session/list/subscribe` and `_session/list/unsubscribe`) and `sessionWorktrees` (rows carry `agentWorktree`, see [List response](#list-response)).
 The client does not declare these capabilities; declaring them without `sessionIndex` enables nothing.
 Everything in this section applies only to such a client, except where [Delete and close](#delete-and-close) says otherwise.
@@ -2117,7 +1826,7 @@ The archive state lives in the session title, in the format of AIR's own Claude 
   Every `[archived] ` prefix of the current title is removed before one is added, so unarchive also unarchives a title stored with the prefix twice.
   A new session archived before it has a title gets `[archived] Session …`, and keeps `Session …` as its name once unarchived: no title is generated for a named session.
 
-- The list shows the title without the prefix, and so does the `session_info_update { title }` of a loaded session for an AIR client or a client with the [client-neutral session index](#client-neutral-session-index). Another client, and the `claude --resume` picker, show the title as stored, with the prefix.
+- The list shows the title without the prefix, and so does the `session_info_update { title }` of a loaded session for an AIR client. Another client, and the `claude --resume` picker, show the title as stored, with the prefix.
 
 - Archive of a session loaded on this connection stops it, as Codex's `thread/archive` unloads its thread:
   1. it cancels the running turn, as `session/cancel` does, and sends the CLI the interrupt;
@@ -2378,47 +2087,6 @@ It differs in transport, until the RFD lands in the SDK, in the list filter, and
 - the list parameter is `_meta.jetbrains.air.list.archived`, and the state is `_meta.jetbrains.air.archived` on rows and in `session_info_update`, not the `archived` fields;
 - an AIR v1 client without `sessionIndex` still archives with `session/delete` (see [Delete and close](#delete-and-close)), which the RFD asks clients not to do.
 
-### Client-neutral session index
-
-A client that is not AIR gets the same session index, with `_meta.sessionIndex` in place of `_meta.jetbrains.air`.
-It opts in at `initialize` with `clientCapabilities._meta.sessionIndex: { "version": 1 }`.
-Only an object whose `version` is an integer of at least 1 opts in; `true`, a string, an array, `null`, a missing `version`, `0` or a fraction enables nothing.
-An AIR client is governed only by its AIR `sessionIndex` capability: the adapter ignores a top-level `sessionIndex` from it. As for AIR, the agent never advertises it under ACP v2.
-
-The `initialize` response of an opted-in client carries the agent side at top level, with the AIR capability names and no `_meta.jetbrains` key:
-
-```json
-{
-  "_meta": {
-    "sessionIndex": {
-      "version": 1,
-      "capabilities": [
-        "sessionIndex",
-        "sessionBatchGet",
-        "sessionArchive",
-        "sessionRename",
-        "sessionListSubscribe",
-        "sessionWorktrees"
-      ]
-    }
-  }
-}
-```
-
-| AIR form                                                                                                                                     | Client-neutral form                                             |
-| -------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
-| `session/list` `_meta.jetbrains.air.list { limit, includeWorktrees, archived }`                                                              | `_meta.sessionIndex.list { limit, includeWorktrees, archived }` |
-| row `_meta.jetbrains.air.{ archived, lastPromptAt, … }`                                                                                      | row `_meta.sessionIndex.{ archived, lastPromptAt, … }`          |
-| `_session/list/changes` rows                                                                                                                 | the same rows, with `_meta.sessionIndex`                        |
-| `_session/batch_get` rows                                                                                                                    | the same rows, with `_meta.sessionIndex`                        |
-| `session_info_update` `_meta.jetbrains.air.archived`                                                                                         | `session_info_update` `_meta.sessionIndex.archived`             |
-| `_session/rename`, `_session/archive`, `_session/unarchive`, `_session/list/subscribe`, `_session/list/unsubscribe`, `_session/list/changes` | unchanged                                                       |
-
-- The fields, validation, limits, ordering, cursors, scope, errors, subscription rules, [Batch get](#batch-get) rules, [Delete and close](#delete-and-close) for a `sessionIndex` client, and the title without the archive prefix in `session_info_update { title }` are those of the AIR session index.
-- The `_meta.sessionIndex` object of a row or an update has no `version`: as for the neutral goal, the version is negotiated once at `initialize`.
-- The adapter reads list parameters only from `_meta.sessionIndex.list` for such a client, never from `_meta.jetbrains.air.list`.
-- Everything else is what any client that is not AIR gets: tool calls, the subagents RFD, the other opt-ins, and no `_meta.jetbrains` key.
-
 ## Background subagents
 
 A prompt turn can start a background Agent or Task subagent.
@@ -2521,24 +2189,6 @@ AIR reads the request list to show the companion with its question.
 The field keys and the response content stay the same in both versions.
 A client that is not AIR gets no `customAnswerFields` key.
 
-### Client-neutral question custom answer
-
-Any client can get the link at top-level `_meta.questionCustomAnswer`.
-It opts in at `initialize` with `clientCapabilities._meta.questionCustomAnswer: { "version": 1 }`, under the same rule as the other neutral opt-ins.
-The `initialize` response of an opted-in client carries `_meta.questionCustomAnswer: { "version": 1 }`, under ACP v1 only.
-
-The companion field of each question then carries:
-
-```json
-{ "version": 1, "questionId": "<select field key>" }
-```
-
-- `questionId` names the select field of the same question. A client must use it and never the field key or the `Other` label.
-- The field keys, the field text and the reading of the response stay the same. A text with no option picked is the answer of a single-select question, and a text beside a pick is its note.
-- An MCP form elicitation gets no marker from the adapter. Its schema reaches the client as the server wrote it.
-- The request gets no list of the companion fields: `customAnswerFields` stays AIR-only.
-- ACP v2 ignores the opt-in.
-
 ## Load replay end
 
 ACP v1 has no signal that the history replay of `session/load` is over, other than the response.
@@ -2566,32 +2216,6 @@ After the history replay of the loaded session, the agent then sends one more up
 - It does not come for a live update, and it does not come to a client without the capability.
 - The `session/load` can still fail after it, for example when the CLI start fails after the replay. The event means that the recorded history arrived whole. The client decides what to do with the failed load.
 
-### Client-neutral load replay end
-
-A client that is not AIR can get the same event.
-It declares `initialize.clientCapabilities._meta.loadReplayEnd: {"version": 1}` (any integer version of at least 1), and the agent answers with `_meta.loadReplayEnd: {"version": 1}` in the `initialize` response.
-The `session/load` request can name an id in `_meta.loadReplayEnd.id`, a non-empty string of at most 256 characters, so that the client can tell the end of this load from the end of an earlier one:
-
-```json
-{ "_meta": { "loadReplayEnd": { "id": "<client id of this load>" } } }
-```
-
-The end update then carries the neutral key, with the id when the request named a valid one:
-
-```json
-{
-  "sessionId": "<loaded session>",
-  "update": {
-    "sessionUpdate": "session_info_update",
-    "_meta": { "loadReplayEnd": { "version": 1, "id": "<client id of this load>" } }
-  }
-}
-```
-
-- It follows the rules above. Only the key is different.
-- A client that declares both forms gets both keys in the one update.
-- ACP v2 ignores the neutral opt-in.
-
 ## Session writers
 
 Each Claude Code process writes a record in its live registry, `<config>/sessions/<pid>.json`, with the id of its session.
@@ -2609,7 +2233,6 @@ The registry has no parent pid. So the agent records the pid of each Claude Code
 
 - **Held**: a live record has the session, and the record is not of a process of this agent.
 - The agent advertises `sessionWriterGuard`. A client that declares it gets a refusal of `session/load`, `session/resume`, `session/prompt` and an idle steer of a held session. A refused prompt also closes the Claude Code process of the agent: the other process is the newer act of the user.
-- A client that is not AIR declares it with `clientCapabilities._meta.sessionWriterGuard: { "version": 1 }` and gets `_meta.sessionWriterGuard: { "version": 1 }` back in the initialize response. It gets the same refusals.
 - A client that does not declare `sessionWriterGuard` loads and prompts a held session as before.
 
 The refusal has the form that the Codex adapter uses for the same case:
@@ -2672,67 +2295,6 @@ It adds this object to the `session/fork` request:
 - With or without this object, the forked session runs once the response arrives, so the client can prompt it without `session/load` or `session/resume`.
   A later load replays its history into it, and a later resume returns it. A load or resume with other settings (`cwd`, MCP servers, additional directories, or the session options in `_meta`) restarts it, as for any loaded session.
 
-### Client-neutral fork point
-
-Any client can fork at one agent message with top-level `_meta.forkPoint` in place of `_meta.jetbrains.air.fork`.
-It opts in at `initialize` with `clientCapabilities._meta.forkPoint: { "version": 1 }`.
-Only an object whose `version` is an integer of at least 1 opts in; `true`, a string, an array, `null`, a missing `version`, `0` or a fraction enables nothing.
-An AIR client can opt in too: the two forms do not exclude each other.
-
-The `initialize` response of an opted-in client carries the agent side at top level, under ACP v1 and v2:
-
-```json
-{
-  "_meta": {
-    "forkPoint": { "version": 1, "boundary": "message" }
-  }
-}
-```
-
-The `session/fork` request names the message:
-
-```json
-{
-  "_meta": {
-    "forkPoint": {
-      "messageId": "msg_01AbC",
-      "messageFingerprint": "sha256:<64 lowercase hex>",
-      "messageOccurrence": 1
-    }
-  }
-}
-```
-
-The response says where the fork ends:
-
-```json
-{
-  "sessionId": "…",
-  "_meta": {
-    "forkPoint": { "boundary": "message", "messageId": "msg_01AbC", "matchedBy": "id" }
-  }
-}
-```
-
-- The lookup is that of the AIR form: the live session, then the active history, then all stored branches, with the same `:segment:<n>` suffix rule.
-- `messageId` is required and not blank. `version` is optional; when present it must be `1`, as the version is negotiated at `initialize`.
-- `messageFingerprint` is optional. It is `sha256:` and 64 lowercase hex digits: the SHA-256 of the UTF-8 text of the message, with no normalization. The text is the concatenation of the text blocks of the assistant entries with that ACP message id.
-- `messageOccurrence` is optional and a positive integer. A fingerprint without it means occurrence `1`. As in the AIR form, a fingerprint that only one stored message has names that message whatever the occurrence.
-- The response `messageId` is the ACP message id the fork ends at, without a `:segment:<n>` suffix. `matchedBy` is `id` or `fingerprint`.
-- Unlike the AIR form, a request with `_meta.forkPoint` never forks the whole session. Every failure is `invalidParams`:
-
-| Cause                                                      | `data`                                                        |
-| ---------------------------------------------------------- | ------------------------------------------------------------- |
-| The client did not opt in, or `forkPoint` is not an object | `{ "forkPoint": { "field": "forkPoint" } }`                   |
-| `version` other than `1`                                   | `{ "forkPoint": { "field": "version" } }`                     |
-| `messageId` missing, not a string, or blank                | `{ "forkPoint": { "field": "messageId" } }`                   |
-| `messageFingerprint` malformed                             | `{ "forkPoint": { "field": "messageFingerprint" } }`          |
-| `messageOccurrence` not a positive integer                 | `{ "forkPoint": { "field": "messageOccurrence" } }`           |
-| No message matches                                         | `{ "forkPoint": { "messageId": "…", "reason": "notFound" } }` |
-
-- A request with `_meta.forkPoint` takes the neutral path and ignores `_meta.jetbrains.air.fork`. Without `_meta.forkPoint`, the AIR form and its fallback apply unchanged.
-- A request with a `cursorId` forks at that session cursor and ignores `_meta.forkPoint`, as it ignores the AIR form; its response carries no `_meta.forkPoint`.
-
 ## Session rewind
 
 AIR edits a user message by removing that message and everything after it from the provider's context, in the same session: same session id, no fork.
@@ -2777,29 +2339,6 @@ The request fails with `-32602` for:
 
 A `sessionId` that is not held by the agent fails with `-32002`.
 
-### Client-neutral session rewind
-
-Any ACP v1 client can use `_session/rewind` without declaring `_meta.jetbrains.air`.
-It opts in at `initialize` with `clientCapabilities._meta.sessionRewind: { "version": 1 }`.
-Only an object whose `version` is an integer of at least 1 opts in; `true`, a string, an array, `null`, a missing `version`, `0` or a fraction enables nothing.
-
-The `initialize` response of an opted-in client carries the agent side at top level:
-
-```json
-{
-  "_meta": {
-    "sessionRewind": { "version": 1 }
-  }
-}
-```
-
-- The request, the response, the refusal reasons and the errors are those of the AIR form above.
-- The opt-in does not enable the standard [`session/rewind`](session-rewind.md), which a client gets by declaring `session.rewind`.
-- The session's cursors carry `{ "fork": {}, "rewind": {} }` under the same rules. The client still needs `clientCapabilities.session.cursors` to get any `cursor_update`.
-- The opt-in changes nothing else: the client keeps the tool call, subagent and failure forms of a client that is not AIR, and gets no AIR capability list.
-- An AIR client follows only its AIR capability, and its `initialize` response has no top-level `sessionRewind` unless it opts in here too.
-- ACP v2 ignores the opt-in, as it has no `_session/rewind`.
-
 ## Presentation hints
 
 Each session mode and each value of the mode config option carries `_meta.jetbrains.air.kind`:
@@ -2813,12 +2352,6 @@ Each session mode and each value of the mode config option carries `_meta.jetbra
 | `bypassPermissions` | Bypass permissions | `full_access` |
 
 The adapter sends the key only to an AIR client.
-
-### Client-neutral command presentation
-
-A client that isn't AIR can opt in with `clientCapabilities._meta.commandPresentation: { "version": 1 }`, an object whose `version` is an integer of at least 1, and gets `_meta.commandPresentation: { "version": 1 }` back from `initialize`. ACP v2 ignores the opt-in.
-
-A skill command then carries `_meta.commandPresentation: { "version": 1, "kind": "skill", "skillPath": "<absolute SKILL.md path>" }`, found as for the AIR `kind` and `skillPath` keys. A skill without a file, such as one bundled with Claude Code, has `kind` only. Built-in commands and MCP prompts carry no record, and no command carries an `action`. A client that declares AIR too gets both records.
 
 ## Removed keys
 

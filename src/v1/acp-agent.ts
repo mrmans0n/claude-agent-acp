@@ -79,7 +79,6 @@ import {
   Query,
   query,
   SDKAssistantMessageError,
-  SDKControlGetContextUsageResponse,
   SDKRateLimitInfo,
   SDKActiveGoalMessage,
   SDKMessage,
@@ -106,7 +105,6 @@ import { checklistPlanUpdate, resetPlanUpdates, type SubagentChecklists } from "
 import { isQuotaExceeded, QuotaStatusReporter } from "../quota-status.js";
 import {
   clientTakesPromptSuggestions,
-  PROMPT_SUGGESTIONS_META_KEY,
   promptSuggestionOptions,
   PromptSuggestions,
 } from "../prompt-suggestions.js";
@@ -159,12 +157,7 @@ import {
   clientSupportsAirCapability,
   withAirMeta,
 } from "../air-extension.js";
-import {
-  clientOptsIntoNeutralSessionWriterGuard,
-  defaultSessionWriters,
-  NEUTRAL_SESSION_WRITER_GUARD_KEY,
-  neutralSessionWriterGuardCapability,
-} from "./session-writers.js";
+import { defaultSessionWriters } from "./session-writers.js";
 import * as sessionIndex from "./session-index.js";
 import type {
   BatchGetSessionsRequest,
@@ -239,12 +232,7 @@ import {
   startMcpServerAuthentication as startSharedMcpServerAuthentication,
   supportsMcpOAuth,
 } from "../mcp-oauth.js";
-import {
-  clientOptsIntoNeutralForkPoint,
-  forkSession,
-  NEUTRAL_FORK_POINT_KEY,
-  neutralForkPointCapability,
-} from "../fork-session.js";
+import { forkSession } from "../fork-session.js";
 import {
   anchoredForkCursorUpdate,
   endCursorUpdate,
@@ -265,9 +253,6 @@ import {
 import {
   cutAtRewindPoint,
   loadRewindableHistory,
-  clientOptsIntoNeutralSessionRewind,
-  NEUTRAL_SESSION_REWIND_KEY,
-  neutralSessionRewindCapability,
   parseSessionRewindRequest,
   prepareRewoundResume,
   rewindRefusedError,
@@ -326,8 +311,8 @@ import {
   providerFailureCategory,
   SessionFailureController,
   type SessionFailureState,
-  sessionFailureForm,
   sessionFailureMeta,
+  supportsAirSessionFailures,
 } from "../session-failure-extension.js";
 import {
   claudeAuthRefusal,
@@ -350,13 +335,13 @@ import {
 import { AdapterCommands } from "./adapter-commands.js";
 import {
   AGENT_FILE_CHANGE_REPORT_CAPABILITY,
-  agentFileChangeReportForm,
   agentFileChangeReportMeta,
   createNativeFileChangeReporter,
   type FileChangeReportTurnState,
   type FileChangeReportUnavailableReason,
   type NativeFileChangeReporter,
   recordSubagentFileEdits,
+  supportsAgentFileChangeReport,
 } from "../file-change-audit.js";
 import {
   ContextCompactionLifecycle,
@@ -412,26 +397,7 @@ import { ChangedMetaClient, ClientConnection } from "./client-connection.js";
 import { V1SessionReads, type DetachedReplay } from "./session-read.js";
 import { ToolCallFieldTracker } from "../tool-calls/field-tracker.js";
 import { RetractedToolCalls } from "../tool-calls/retracted.js";
-import {
-  ClientCapabilities as ToolCallClientCapabilities,
-  NEUTRAL_AGENT_FILE_CHANGE_REPORT_KEY,
-  NEUTRAL_PERMISSION_PRESENTATION_KEY,
-  NEUTRAL_QUESTION_CUSTOM_ANSWER_KEY,
-  NEUTRAL_RECOMMENDED_CONFIG_VALUE_KEY,
-  NEUTRAL_REASONING_EFFORTS_KEY,
-  NEUTRAL_COMMAND_PRESENTATION_KEY,
-  NEUTRAL_LOAD_REPLAY_END_KEY,
-  loadReplayEndRequestId,
-  promptSuggestionsRequestId,
-  NEUTRAL_DIFF_PATCH_KEY,
-  NEUTRAL_PLAN_FILE_KEY,
-  NEUTRAL_SESSION_FAILURE_KEY,
-  neutralAgentFileChangeReportCapability,
-  neutralPresentationCapability,
-  neutralDiffPatchCapability,
-  neutralPlanFileCapability,
-  neutralSessionFailureCapability,
-} from "../tool-calls/client-capabilities.js";
+import { ClientCapabilities as ToolCallClientCapabilities } from "../tool-calls/client-capabilities.js";
 import {
   AcpToolCallRenderer,
   isFinalToolCallStatus,
@@ -566,7 +532,7 @@ import {
   type StreamedToolInputCache,
   type ToolUseCache,
 } from "../sdk-to-acp.js";
-import { getAvailableSlashCommands, type SkillRecords } from "../slash-commands.js";
+import { getAvailableSlashCommands } from "../slash-commands.js";
 
 /** Claude CLI emits this synthetic result when an interrupted cycle ends on
  *  queued user input before producing any assistant content. It is a hand-off
@@ -716,41 +682,6 @@ const TURN_NO_RESULT_MESSAGE =
  *  `IdleCompaction`): it is not a user prompt, so it neither disarms idle
  *  compaction, asks for a title from its prompt, nor clears the published prompt suggestion. */
 type TurnOrigin = "client" | "idleCompaction";
-
-/** Alas extension: returns the SDK's `getContextUsage` breakdown (categories,
- *  memory files, skills, agents, MCP tools, message breakdown) unchanged, so
- *  the client can draw what fills the context window. Advertised via the
- *  top-level `InitializeResponse._meta.contextUsage.supported`, only to a
- *  client that sends `clientCapabilities._meta.contextUsage: true`. */
-const CONTEXT_USAGE_METHOD = "_alas/context_usage";
-
-function clientRequestsContextUsage(capabilities?: ClientCapabilities | null): boolean {
-  const meta = capabilities?._meta as Record<string, unknown> | undefined;
-  return meta?.contextUsage === true;
-}
-
-type ContextUsageRequest = {
-  sessionId: string;
-  detail: "summary" | "full";
-};
-
-function parseContextUsageRequest(value: unknown): ContextUsageRequest {
-  if (!value || typeof value !== "object" || Array.isArray(value)) {
-    throw RequestError.invalidParams(undefined, "context usage params must be an object");
-  }
-  const params = value as Record<string, unknown>;
-  const sessionId = typeof params.sessionId === "string" ? params.sessionId.trim() : "";
-  if (!sessionId) {
-    throw RequestError.invalidParams(
-      undefined,
-      "context usage params require a non-empty sessionId",
-    );
-  }
-  if (params.detail !== undefined && params.detail !== "summary" && params.detail !== "full") {
-    throw RequestError.invalidParams(undefined, "context usage detail must be summary or full");
-  }
-  return { sessionId, detail: params.detail ?? "full" };
-}
 
 /** One in-flight turn, started by `startTurn()`. A persistent per-session
  *  consumer (see `runConsumer`) drains the SDK query stream for the whole
@@ -1037,9 +968,8 @@ export type Session = {
   /** Last goal snapshot sent to the ACP client, used to roll back an
    *  optimistic `/goal` update when the command itself fails. */
   lastPublishedGoal?: GoalSnapshot | null;
-  /** The follow-up prompt the client holds, for an AIR client, for one that
-   *  advertised `session.promptSuggestions` and for one of the client-neutral
-   *  form. Undefined for any other client. */
+  /** The follow-up prompt the client holds, for an AIR client and for one that
+   *  advertised `session.promptSuggestions`. Undefined for any other client. */
   promptSuggestions?: PromptSuggestions;
   /** Count of result messages the consumer should treat as orphans and skip
    *  (not promote/attribute to the current head). When cancel() settles+removes
@@ -1980,11 +1910,6 @@ export class ClaudeAcpAgent {
     });
   }
 
-  /** The typed failure lane of this client, or undefined on the JSON-RPC lane. */
-  private get sessionFailureForm() {
-    return sessionFailureForm(this.clientCapabilities);
-  }
-
   async initialize(request: InitializeRequest): Promise<InitializeResponse> {
     this.clientCapabilities = request.clientCapabilities;
     this.toolCallCapabilities = ToolCallClientCapabilities.from(request.clientCapabilities);
@@ -2096,99 +2021,45 @@ export class ClaudeAcpAgent {
       // Top-level `_meta` (sibling of `agentCapabilities`), per the existing ACP
       // steering extension contract: advertises the `_session/steering` request
       // so clients know they may inject a follow-up into a running turn.
-      _meta: this.sessionIndex.withNeutralCapabilities(
-        asyncTaskCapabilityMeta(this.clientCapabilities, {
-          // The status and child reads need native subagent sessions.
-          sessionRead: subagentForm(this.clientCapabilities)
-            ? SESSION_READ_SUBAGENTS_CAPABILITY
-            : SESSION_READ_CAPABILITY,
-          ...goalMeta(
-            this.clientCapabilities,
-            {
-              version: GOAL_EXTENSION_VERSION,
-              controlMethod: GOAL_CONTROL_METHOD,
-              actions: [...GOAL_ACTIONS],
-            } satisfies GoalCapability,
-            this.toolCallCapabilities.air.client
-              ? airSessionFailureCapabilityMeta(
-                  AGENT_FILE_CHANGE_REPORT_CAPABILITY,
-                  AIR_NATIVE_SUBAGENT_SESSIONS_CAPABILITY,
-                  AIR_ASYNC_TASKS_CAPABILITY,
-                  AIR_CUSTOM_INSTRUCTIONS_CAPABILITY,
-                  AIR_RECOMMENDED_CONFIG_VALUE_CAPABILITY,
-                  AIR_DIFF_PATCH_CAPABILITY,
-                  AIR_PLAN_FILE_CAPABILITY,
-                  AIR_BACKGROUND_SUBAGENTS_CAPABILITY,
-                  AIR_SESSION_WRITER_GUARD_CAPABILITY,
-                  AIR_MODEL_LIST_CAPABILITY,
-                  AIR_KNOWN_MODELS_CAPABILITY,
-                  ...this.sessionIndex.capabilities(),
-                  ...(clientSupportsAirCapability(
-                    request.clientCapabilities,
-                    AIR_SESSION_REWIND_CAPABILITY,
-                  )
-                    ? [AIR_SESSION_REWIND_CAPABILITY]
-                    : []),
+      _meta: asyncTaskCapabilityMeta(this.clientCapabilities, {
+        // The status and child reads need native subagent sessions.
+        sessionRead: subagentForm(this.clientCapabilities)
+          ? SESSION_READ_SUBAGENTS_CAPABILITY
+          : SESSION_READ_CAPABILITY,
+        ...goalMeta(
+          this.clientCapabilities,
+          {
+            version: GOAL_EXTENSION_VERSION,
+            controlMethod: GOAL_CONTROL_METHOD,
+            actions: [...GOAL_ACTIONS],
+          } satisfies GoalCapability,
+          this.toolCallCapabilities.air.client
+            ? airSessionFailureCapabilityMeta(
+                AGENT_FILE_CHANGE_REPORT_CAPABILITY,
+                AIR_NATIVE_SUBAGENT_SESSIONS_CAPABILITY,
+                AIR_ASYNC_TASKS_CAPABILITY,
+                AIR_CUSTOM_INSTRUCTIONS_CAPABILITY,
+                AIR_RECOMMENDED_CONFIG_VALUE_CAPABILITY,
+                AIR_DIFF_PATCH_CAPABILITY,
+                AIR_PLAN_FILE_CAPABILITY,
+                AIR_BACKGROUND_SUBAGENTS_CAPABILITY,
+                AIR_SESSION_WRITER_GUARD_CAPABILITY,
+                AIR_MODEL_LIST_CAPABILITY,
+                AIR_KNOWN_MODELS_CAPABILITY,
+                ...this.sessionIndex.capabilities(),
+                ...(clientSupportsAirCapability(
+                  request.clientCapabilities,
+                  AIR_SESSION_REWIND_CAPABILITY,
                 )
-              : undefined,
-          ),
-          steering: {
-            supported: true,
-          },
-          ...(clientRequestsContextUsage(this.clientCapabilities)
-            ? { contextUsage: { supported: true } }
-            : {}),
-          // The v2 agent advertises it too (`v2/agent.ts`).
-          ...(clientOptsIntoNeutralForkPoint(this.clientCapabilities)
-            ? { [NEUTRAL_FORK_POINT_KEY]: neutralForkPointCapability() }
-            : {}),
-          ...(clientOptsIntoNeutralSessionWriterGuard(this.clientCapabilities)
-            ? { [NEUTRAL_SESSION_WRITER_GUARD_KEY]: neutralSessionWriterGuardCapability() }
-            : {}),
-          // ACP v1 only, like `_session/rewind` itself.
-          ...(clientOptsIntoNeutralSessionRewind(this.clientCapabilities)
-            ? { [NEUTRAL_SESSION_REWIND_KEY]: neutralSessionRewindCapability() }
-            : {}),
-          // ACP v1 only: a v2 client gets the v2 patch form (`ClientCapabilities.from`).
-          ...(this.toolCallCapabilities.neutralDiffPatch
-            ? { [NEUTRAL_DIFF_PATCH_KEY]: neutralDiffPatchCapability() }
-            : {}),
-          // ACP v1 only, like the neutral diff patch (`ClientCapabilities.from`).
-          ...(this.toolCallCapabilities.neutralPlanFile
-            ? { [NEUTRAL_PLAN_FILE_KEY]: neutralPlanFileCapability() }
-            : {}),
-          // ACP v1 only (`sessionFailureForm`). The AIR capability list stays as it is.
-          ...(this.sessionFailureForm === "neutral"
-            ? { [NEUTRAL_SESSION_FAILURE_KEY]: neutralSessionFailureCapability() }
-            : {}),
-          // ACP v1 only (`agentFileChangeReportForm`). The AIR capability list stays as it is.
-          ...(agentFileChangeReportForm(this.clientCapabilities) === "neutral"
-            ? { [NEUTRAL_AGENT_FILE_CHANGE_REPORT_KEY]: neutralAgentFileChangeReportCapability() }
-            : {}),
-          // ACP v1 only (`ClientCapabilities.from`).
-          ...(this.toolCallCapabilities.neutralPermissionPresentation
-            ? { [NEUTRAL_PERMISSION_PRESENTATION_KEY]: neutralPresentationCapability() }
-            : {}),
-          ...(this.toolCallCapabilities.neutralQuestionCustomAnswer
-            ? { [NEUTRAL_QUESTION_CUSTOM_ANSWER_KEY]: neutralPresentationCapability() }
-            : {}),
-          ...(this.toolCallCapabilities.neutralRecommendedConfigValue
-            ? { [NEUTRAL_RECOMMENDED_CONFIG_VALUE_KEY]: neutralPresentationCapability() }
-            : {}),
-          ...(this.toolCallCapabilities.neutralReasoningEfforts
-            ? { [NEUTRAL_REASONING_EFFORTS_KEY]: neutralPresentationCapability() }
-            : {}),
-          ...(this.toolCallCapabilities.neutralCommandPresentation
-            ? { [NEUTRAL_COMMAND_PRESENTATION_KEY]: neutralPresentationCapability() }
-            : {}),
-          ...(this.toolCallCapabilities.neutralLoadReplayEnd
-            ? { [NEUTRAL_LOAD_REPLAY_END_KEY]: neutralPresentationCapability() }
-            : {}),
-          ...(this.toolCallCapabilities.neutralPromptSuggestions
-            ? { [PROMPT_SUGGESTIONS_META_KEY]: neutralPresentationCapability() }
-            : {}),
-        }),
-      ),
+                  ? [AIR_SESSION_REWIND_CAPABILITY]
+                  : []),
+              )
+            : undefined,
+        ),
+        steering: {
+          supported: true,
+        },
+      }),
     };
   }
 
@@ -2285,15 +2156,7 @@ export class ClaudeAcpAgent {
     const pending = this.pendingReplay(params.cwd, params._meta);
     const transcript = readResumedSession(params.sessionId, this.logger);
     const replay = transcript
-      .then(({ messages }) =>
-        this.replaySessionHistory(
-          params.sessionId,
-          messages,
-          pending,
-          undefined,
-          loadReplayEndRequestId(params._meta),
-        ),
-      )
+      .then(({ messages }) => this.replaySessionHistory(params.sessionId, messages, pending))
       .then(
         () => ({ ok: true as const }),
         (error: unknown) => ({ ok: false as const, error }),
@@ -2358,16 +2221,11 @@ export class ClaudeAcpAgent {
     // the next prompt, so the copy can record a mode that the user has left.
     const sourcePermissionMode = source?.modes.currentModeId as PermissionMode | undefined;
     const sourcePrePlanMode = source?.prePlanMode;
-    const {
-      sessionId,
-      copied,
-      _meta: forkMeta,
-    } = await forkSession(params, {
+    const { sessionId, copied } = await forkSession(params, {
       liveMessageIdToUuid: source?.messageIdToUuid,
       logger: this.logger,
       messageIdForGrouping,
       sourceIsUnwritten: () => this.sessionIndex.isUnwrittenSession(params.sessionId),
-      neutralForkPoint: clientOptsIntoNeutralForkPoint(this.clientCapabilities),
     });
     // The fork row can lack `forkedFrom`: the scan reads it from the first
     // 64 KB of the transcript only. So the fork is held back by its id too.
@@ -2392,8 +2250,7 @@ export class ClaudeAcpAgent {
       if (fork?.modes.currentModeId === "plan") fork.prePlanMode = sourcePrePlanMode;
       const { modes, configOptions } = await this.withInitialConfigOptions(created, initial);
       this.afterSetupResponse(sessionId, params.mcpServers ?? []);
-      // `_meta.forkPoint` tells a client of the neutral fork point which message the fork ends at.
-      return { sessionId, modes, configOptions, ...(forkMeta ? { _meta: forkMeta } : {}) };
+      return { sessionId, modes, configOptions };
     });
   }
 
@@ -2421,7 +2278,7 @@ export class ClaudeAcpAgent {
 
   /** AIR's `_session/rewind`: refuses while Claude works or background work runs. */
   airRewindSession(params: SessionRewindRequest): Promise<SessionRewindResponse> {
-    // Only a client that declared `sessionRewind`, as AIR or in the neutral form, knows the method.
+    // Only AIR knows the method, and only when it declared `sessionRewind`.
     if (!this.supportsAirRewind()) {
       return Promise.reject(RequestError.methodNotFound(SESSION_REWIND_METHOD));
     }
@@ -2620,13 +2477,7 @@ export class ClaudeAcpAgent {
       const resumedSession = await readResumedSession(params.sessionId, this.logger);
       result = await this.getOrCreateSession(params, { resumedSession });
       timing.phase("session-ready");
-      await this.replaySessionHistory(
-        params.sessionId,
-        resumedSession.messages,
-        undefined,
-        undefined,
-        loadReplayEndRequestId(params._meta),
-      );
+      await this.replaySessionHistory(params.sessionId, resumedSession.messages);
     } else {
       result = await this.createSessionWhileReplaying(params, timing);
     }
@@ -2692,11 +2543,11 @@ export class ClaudeAcpAgent {
     }
   }
 
-  /** Whether the client declared `sessionWriterGuard`, as AIR or client-neutral. */
+  /** Whether the client declared `sessionWriterGuard`. */
   private guardsWriters(): boolean {
-    return (
-      clientSupportsAirCapability(this.clientCapabilities, AIR_SESSION_WRITER_GUARD_CAPABILITY) ||
-      clientOptsIntoNeutralSessionWriterGuard(this.clientCapabilities)
+    return clientSupportsAirCapability(
+      this.clientCapabilities,
+      AIR_SESSION_WRITER_GUARD_CAPABILITY,
     );
   }
 
@@ -3156,17 +3007,6 @@ export class ClaudeAcpAgent {
       }
     }
 
-    // A client of the neutral form asks for the prediction of this turn by id.
-    // The session that runs the turn takes it: a rewind during the awaits
-    // above replaced the session, and the new one holds its own predictions.
-    if (origin === "client") {
-      session.promptSuggestions?.prompted(
-        this.toolCallCapabilities.neutralPromptSuggestions
-          ? promptSuggestionsRequestId(params._meta)
-          : undefined,
-      );
-    }
-
     // A `session/close` during the awaits above tore the session down, and
     // its consumer is gone, so the prompt would never be inserted. End it
     // `cancelled`, as the close ends a queued turn. A stream
@@ -3260,15 +3100,11 @@ export class ClaudeAcpAgent {
     }
   }
 
-  /**
-   * Whether the client knows `_session/rewind`: AIR that declared
-   * `sessionRewind`, or a client of the client-neutral form.
-   */
+  /** Whether the client is AIR and declared `sessionRewind`: only it knows `_session/rewind`. */
   private supportsAirRewind(): boolean {
     return (
-      (this.toolCallCapabilities.air.client &&
-        clientSupportsAirCapability(this.clientCapabilities, AIR_SESSION_REWIND_CAPABILITY)) ||
-      clientOptsIntoNeutralSessionRewind(this.clientCapabilities)
+      this.toolCallCapabilities.air.client &&
+      clientSupportsAirCapability(this.clientCapabilities, AIR_SESSION_REWIND_CAPABILITY)
     );
   }
 
@@ -3685,9 +3521,8 @@ export class ClaudeAcpAgent {
   /**
    * Sends the updates of a session's {@link PromptSuggestions}: the follow-up
    * prompt the CLI predicted for the next turn, or the clear of the one the
-   * client holds, in each form the client takes. Only a session of AIR, of a
-   * client that advertised `session.promptSuggestions` or of a client of the
-   * client-neutral form has the state; see `docs/air-extensions.md`.
+   * client holds, in each form the client takes. Only a session of AIR or of a
+   * client that advertised `session.promptSuggestions` has the state.
    */
   private async publishPromptSuggestions(
     sessionId: string,
@@ -3892,12 +3727,6 @@ export class ClaudeAcpAgent {
     const firstText = params.prompt[0]?.type === "text" ? params.prompt[0].text : "";
     await this.publishGoalFromPrompt(sessionId, firstText, steeredUuid);
     return { outcome: "injected" };
-  }
-
-  async contextUsage(params: ContextUsageRequest): Promise<SDKControlGetContextUsageResponse> {
-    const session = this.sessions[params.sessionId];
-    if (!session) throw RequestError.resourceNotFound(params.sessionId);
-    return await session.query.getContextUsage({ detail: params.detail });
   }
 
   async stopAsyncTask(params: AsyncTaskStopRequest): Promise<AsyncTaskStopResponse> {
@@ -4244,7 +4073,6 @@ export class ClaudeAcpAgent {
         details?: string;
         severity?: "warning" | "error";
         resetsAt?: string;
-        rateLimit?: SDKRateLimitInfo;
       } = {},
     ): Promise<PublishedSessionFailure | undefined> => {
       const turnId = options.turnScoped === false ? undefined : session.activeTurn?.promptUuid;
@@ -4255,7 +4083,6 @@ export class ClaudeAcpAgent {
         details: options.details,
         severity: options.severity,
         resetsAt: options.resetsAt,
-        rateLimit: options.rateLimit,
       });
     };
 
@@ -4325,7 +4152,10 @@ export class ClaudeAcpAgent {
     };
 
     const internalErrorForClient = (data: unknown, rawDetail?: string) =>
-      RequestError.internalError(data, this.sessionFailureForm ? undefined : rawDetail);
+      RequestError.internalError(
+        data,
+        supportsAirSessionFailures(this.clientCapabilities) ? undefined : rawDetail,
+      );
 
     const turnFailureErrorForClient = (
       errorKind: SDKAssistantMessageError | undefined,
@@ -4333,7 +4163,10 @@ export class ClaudeAcpAgent {
       rawDetail?: string,
     ) =>
       isQuotaExceeded(errorKind, rateLimit)
-        ? this.quotaStatus.exceededError(rateLimit, this.sessionFailureForm ? undefined : rawDetail)
+        ? this.quotaStatus.exceededError(
+            rateLimit,
+            supportsAirSessionFailures(this.clientCapabilities) ? undefined : rawDetail,
+          )
         : internalErrorForClient(turnErrorData(errorKind, rateLimit), rawDetail);
 
     /** The `resetsAt` of the turn's `-32003` (see `turnFailureErrorForClient`), for its failure record. */
@@ -5202,7 +5035,6 @@ export class ClaudeAcpAgent {
       error: unknown,
       title?: string,
       resetsAt?: string,
-      rateLimit?: SDKRateLimitInfo,
     ) => {
       if (!session.cancelled) {
         // The turn ends with an error: its list row shows `error`.
@@ -5220,8 +5052,7 @@ export class ClaudeAcpAgent {
         this.markSessionForSignOutRespawn(params.sessionId, session);
         return;
       }
-      const form = this.sessionFailureForm;
-      if (!form) {
+      if (!supportsAirSessionFailures(this.clientCapabilities)) {
         failActive(error);
         return;
       }
@@ -5232,14 +5063,14 @@ export class ClaudeAcpAgent {
         await publishSessionFailure(kind, { turnScoped: false, title, resetsAt });
         return;
       }
-      const failure = await createSessionFailure(kind, { title, resetsAt, rateLimit });
+      const failure = await createSessionFailure(kind, { title, resetsAt });
       if (!failure) {
         failActive(error);
         return;
       }
       sessionFailures.recordActive(failure);
       await settleActive(
-        turnOutcome(session, "end_turn", sessionFailureMeta(failure, form)),
+        turnOutcome(session, "end_turn", sessionFailureMeta(failure)),
         "providerError",
       );
     };
@@ -6015,12 +5846,11 @@ export class ClaudeAcpAgent {
                     availableCommands: getAvailableSlashCommands(
                       message.commands,
                       session.terminalSlashCommands,
-                      this.toolCallCapabilities.presentsSkills ? session.cwd : undefined,
+                      this.toolCallCapabilities.air.client ? session.cwd : undefined,
                       session.skillPaths,
                       session.query,
                       session.skillFiles,
                       sessionAdapterOptions(session.creationParams).remoteSession,
-                      this.skillRecords(),
                     ),
                   },
                 });
@@ -6413,9 +6243,9 @@ export class ClaudeAcpAgent {
                 const { summary: fallbackSummary, explanation } = fallback;
                 // A silent model swap is a session-level advisory, not something the model said.
                 // Clients on the ACP notice contract get it as a `notice`; clients that negotiated
-                // typed records get it as one of those; the rest keep the bold-label transcript
+                // AIR typed records get it as one of those; the rest keep the bold-label transcript
                 // line, which was the only way to flag it before.
-                if (!supportsNotices && this.sessionFailureForm) {
+                if (!supportsNotices && supportsAirSessionFailures(this.clientCapabilities)) {
                   const useDetails =
                     explanation !== undefined &&
                     fallbackSummary.length + 2 + explanation.length > MAX_NOTICE_TITLE_LENGTH;
@@ -7041,7 +6871,6 @@ export class ClaudeAcpAgent {
                       turnFailureErrorForClient(lastAssistantError, turnRateLimit, ended.error),
                       lastAssistantFailureTitle ?? ended.error,
                       turnQuotaResetsAt(),
-                      turnErrorData(lastAssistantError, turnRateLimit)?.rateLimit,
                     );
                     break;
                   }
@@ -7103,7 +6932,6 @@ export class ClaudeAcpAgent {
                       turnFailureErrorForClient(lastAssistantError, turnRateLimit, ended.error),
                       lastAssistantFailureTitle ?? ended.error,
                       turnQuotaResetsAt(),
-                      turnErrorData(lastAssistantError, turnRateLimit)?.rateLimit,
                     );
                     break;
                   }
@@ -7723,7 +7551,7 @@ export class ClaudeAcpAgent {
               break;
             }
 
-            // A typed client receives this provider condition on the terminal prompt
+            // AIR receives this provider condition on the terminal prompt
             // response as a typed failure whose title is the exact assistant
             // error text captured above. Do not duplicate that text as an
             // ordinary assistant message; legacy clients retain the historical
@@ -7732,7 +7560,7 @@ export class ClaudeAcpAgent {
               message.type === "assistant" &&
               message.parent_tool_use_id === null &&
               (message.error || isSyntheticUsageLimitMessage(message.message)) &&
-              this.sessionFailureForm
+              supportsAirSessionFailures(this.clientCapabilities)
             ) {
               break;
             }
@@ -8065,7 +7893,7 @@ export class ClaudeAcpAgent {
           );
         }
       }
-      if (this.sessionFailureForm && session.activeTurn) {
+      if (supportsAirSessionFailures(this.clientCapabilities) && session.activeTurn) {
         if (!isHeldOpen(session.activeTurn)) {
           await failActiveWithSessionFailure(
             "transport_lost",
@@ -8103,7 +7931,9 @@ export class ClaudeAcpAgent {
       } else {
         this.logger.error(`Session ${params.sessionId}: query stream error: ${message}`);
         failAllTurns(
-          this.sessionFailureForm ? internalErrorForClient({ errorKind: "transport_lost" }) : error,
+          supportsAirSessionFailures(this.clientCapabilities)
+            ? internalErrorForClient({ errorKind: "transport_lost" })
+            : error,
         );
         this.closeQueryStream(session);
       }
@@ -8881,9 +8711,6 @@ export class ClaudeAcpAgent {
     resumedMessages?: SessionMessage[],
     pending?: PendingReplay,
     detached?: DetachedReplay,
-    /** The `_meta.loadReplayEnd.id` of the load request, echoed by the
-     *  client-neutral end update. */
-    loadReplayEndId?: string,
   ): Promise<void> {
     const replayStartedAt = performance.now();
     const toolUseCache: ToolUseCache = {};
@@ -8923,7 +8750,7 @@ export class ClaudeAcpAgent {
     const forwardSubagentText =
       !clientSupportsSubagents(this.clientCapabilities) &&
       (session?.forwardSubagentText ?? supportsSubagentTranscript(this.clientCapabilities));
-    const supportsTypedFailures = this.sessionFailureForm !== undefined;
+    const supportsTypedFailures = supportsAirSessionFailures(this.clientCapabilities);
     const activeUsageLimit = supportsTypedFailures ? activeUsageLimitMessage(messages) : undefined;
     const sessionFailures =
       session && supportsTypedFailures
@@ -9569,34 +9396,20 @@ export class ClaudeAcpAgent {
     this.logger.log(
       `[session/replay] sessionId=${sessionId} phase=publish durationMs=${Math.round(replayFinishedAt - historyLoadedAt)} totalMs=${Math.round(replayFinishedAt - replayStartedAt)} messages=${messages.length}`,
     );
-    // A client with `loadReplayEnd`, in the AIR or the neutral form, gets one
-    // more update after the whole replay, the subagent history included. A
-    // stopped replay (the CLI start failed) does not get it, and a failed
-    // replay throws before this line. A client with both forms gets both keys
-    // in the one update.
-    const airEnd = clientSupportsAirCapability(
-      this.clientCapabilities,
-      AIR_LOAD_REPLAY_END_CAPABILITY,
-    );
-    const neutralEnd = this.toolCallCapabilities.neutralLoadReplayEnd;
-    if (!detached && !pending?.stopped && (airEnd || neutralEnd)) {
-      const endMeta = airEnd ? withAirMeta(undefined, AIR_LOAD_REPLAY_END_KEY, true) : {};
+    // A client with `loadReplayEnd` gets one more update after the whole
+    // replay, the subagent history included. A stopped replay (the CLI start
+    // failed) does not get it, and a failed replay throws before this line.
+    if (
+      !detached &&
+      !pending?.stopped &&
+      clientSupportsAirCapability(this.clientCapabilities, AIR_LOAD_REPLAY_END_CAPABILITY)
+    ) {
       await publish({
         sessionId,
         // No `title` and no `updatedAt`: `null` would clear them.
         update: {
           sessionUpdate: "session_info_update",
-          _meta: {
-            ...endMeta,
-            ...(neutralEnd
-              ? {
-                  [NEUTRAL_LOAD_REPLAY_END_KEY]: {
-                    version: 1,
-                    ...(loadReplayEndId ? { id: loadReplayEndId } : {}),
-                  },
-                }
-              : {}),
-          },
+          _meta: withAirMeta(undefined, AIR_LOAD_REPLAY_END_KEY, true),
         },
       });
     }
@@ -10233,7 +10046,7 @@ export class ClaudeAcpAgent {
       // A client without diffPatch has a preview only for a Write. Its other
       // tools reach requestPermission without an extra tick.
       const previewContent = capabilities.diffPatch
-        ? await previewPatchContent(toolName, toolInput, session.cwd, capabilities.patchForm)
+        ? await previewPatchContent(toolName, toolInput, session.cwd, "air")
         : toolName === "Write"
           ? await previewPatchContent(toolName, toolInput, session.cwd, "standard")
           : undefined;
@@ -10400,7 +10213,6 @@ export class ClaudeAcpAgent {
       sessionId: requestSessionId,
       toolUseID,
       airClient: this.toolCallCapabilities.air.client,
-      neutralCustomAnswer: this.toolCallCapabilities.neutralQuestionCustomAnswer,
       reportUnanswered: () => this.sessions[sessionId]?.askUserQuestionUnansweredV1 === true,
       logger: this.logger,
       elicit: (createRequest) =>
@@ -10448,28 +10260,19 @@ export class ClaudeAcpAgent {
     return getAvailableSlashCommands(
       commands,
       session.terminalSlashCommands,
-      this.toolCallCapabilities.presentsSkills ? session.cwd : undefined,
+      this.toolCallCapabilities.air.client ? session.cwd : undefined,
       (session.skillPaths ??= new Map()),
       session.query,
       session.skillFiles,
       sessionAdapterOptions(session.creationParams).remoteSession,
-      this.skillRecords(),
     );
-  }
-
-  /** The forms in which skill commands carry their kind and `SKILL.md` path. */
-  private skillRecords(): SkillRecords {
-    return {
-      air: this.toolCallCapabilities.air.client,
-      neutral: this.toolCallCapabilities.neutralCommandPresentation,
-    };
   }
 
   /**
    * Reads the skill files from Claude Code's own skill list
    * (`getContextUsage().skills.skillFrontmatter`) and, when they differ from
    * the last read, re-publishes the slash commands with the skill paths. Only
-   * for clients that get the paths: AIR and a neutral commandPresentation client.
+   * for AIR clients, the only ones that use the paths.
    *
    * Callers do not await it: the control request takes about 1 s on the first
    * call, and it must not delay the turn or the first command list. A trigger
@@ -10478,7 +10281,7 @@ export class ClaudeAcpAgent {
    */
   private async refreshSkillFiles(sessionId: string): Promise<void> {
     const session = this.sessions[sessionId];
-    if (!session || !this.toolCallCapabilities.presentsSkills) return;
+    if (!session || !this.toolCallCapabilities.air.client) return;
     if (typeof session.query.getContextUsage !== "function") return;
     if (session.skillFilesRefreshing) {
       session.skillFilesRerun = true;
@@ -10756,8 +10559,6 @@ export class ClaudeAcpAgent {
         {
           useRecommendedValue,
           airClient: this.toolCallCapabilities.air.client,
-          useNeutralRecommendedValue: this.toolCallCapabilities.neutralRecommendedConfigValue,
-          neutralReasoningEfforts: this.toolCallCapabilities.neutralReasoningEfforts,
         },
         {
           // Like Fast mode, the toggle hides on models without ultracode
@@ -11324,10 +11125,8 @@ export class ClaudeAcpAgent {
       ...acpAdditionalDirectories,
     ];
 
-    const fileChangeReportForm = agentFileChangeReportForm(this.clientCapabilities);
-    const fileChangeReporter = fileChangeReportForm
+    const fileChangeReporter = supportsAgentFileChangeReport(this.clientCapabilities)
       ? createNativeFileChangeReporter({
-          form: fileChangeReportForm,
           cwd: params.cwd,
           additionalDirectories,
           publish: async (result) => {
@@ -11335,7 +11134,7 @@ export class ClaudeAcpAgent {
               sessionId,
               update: {
                 sessionUpdate: "session_info_update",
-                _meta: agentFileChangeReportMeta(result, fileChangeReportForm),
+                _meta: agentFileChangeReportMeta(result),
               },
             });
           },
@@ -11407,7 +11206,6 @@ export class ClaudeAcpAgent {
     const suggestionForms = {
       meta: this.toolCallCapabilities.air.client,
       update: clientTakesPromptSuggestions(this.clientCapabilities?.session),
-      neutral: this.toolCallCapabilities.neutralPromptSuggestions,
     };
     const options: Options = {
       systemPrompt,
@@ -11425,14 +11223,13 @@ export class ClaudeAcpAgent {
       // `perTaskStopAffordance` wins.
       ...(subagentForm(this.clientCapabilities) === "rfd" ? { perTaskStopAffordance: true } : {}),
       // One predicted follow-up prompt per turn, published as
-      // `prompt_suggestions_update` or, for AIR and a client of the
-      // client-neutral form, as `session_info_update._meta.promptSuggestions`
-      // (see `prompt-suggestions.ts`). Only AIR, a client that advertised
-      // `session.promptSuggestions` and a client of the client-neutral form
-      // get it, so no other client's session spends a request on it. It rides
-      // the turn's own prompt cache, and the user can turn it off in
-      // settings.json (`promptSuggestionEnabled`) or with
-      // CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false.
+      // `prompt_suggestions_update` or, for AIR, as
+      // `session_info_update._meta.promptSuggestions` (see
+      // `prompt-suggestions.ts`). Only AIR and a client that advertised
+      // `session.promptSuggestions` get it, so no other client's session
+      // spends a request on it. It rides the turn's own
+      // prompt cache, and the user can turn it off in settings.json
+      // (`promptSuggestionEnabled`) or with CLAUDE_CODE_ENABLE_PROMPT_SUGGESTION=false.
       // Before `userProvidedOptions`, so a client that passes
       // `promptSuggestions: false` keeps it off.
       ...promptSuggestionOptions(suggestionForms),
@@ -11867,8 +11664,6 @@ export class ClaudeAcpAgent {
         {
           useRecommendedValue,
           airClient: this.toolCallCapabilities.air.client,
-          useNeutralRecommendedValue: this.toolCallCapabilities.neutralRecommendedConfigValue,
-          neutralReasoningEfforts: this.toolCallCapabilities.neutralReasoningEfforts,
         },
         ultracode,
       );
@@ -12746,11 +12541,6 @@ export function v1AgentApp(
     .onNotification(methods.agent.session.cancel, (ctx) => agent.cancel(ctx.params))
     .onRequest<SteerRequest, SteerResponse>(STEER_METHOD, { parse: parseSteerRequest }, (ctx) =>
       agent.steer(ctx.params),
-    )
-    .onRequest<ContextUsageRequest, SDKControlGetContextUsageResponse>(
-      CONTEXT_USAGE_METHOD,
-      { parse: parseContextUsageRequest },
-      (ctx) => agent.contextUsage(ctx.params),
     )
     .onRequest<AsyncTaskStopRequest, AsyncTaskStopResponse>(
       ASYNC_TASK_CONTROL_METHOD,

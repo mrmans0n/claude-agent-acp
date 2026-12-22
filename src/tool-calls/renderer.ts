@@ -15,7 +15,7 @@ import {
 } from "../air-extension.js";
 import { exitPlanModeRawOutput } from "../exit-plan.js";
 import { isAbortedToolResult, type ToolResultMeta } from "../tool-result-meta.js";
-import { ClientCapabilities, NEUTRAL_PLAN_FILE_KEY } from "./client-capabilities.js";
+import { ClientCapabilities } from "./client-capabilities.js";
 import {
   markdownEscape,
   resultText,
@@ -25,12 +25,7 @@ import {
 } from "./content.js";
 import type { ToolResultContext, ToolResultFacts, ToolUse, ToolUseFacts } from "./facts.js";
 import { reporterFor } from "./reporters/index.js";
-import {
-  mcpToolName,
-  neutralPlanFile,
-  resolveSkillPath,
-  type NeutralPlanFile,
-} from "./reporters/interaction.js";
+import { mcpToolName, resolveSkillPath } from "./reporters/interaction.js";
 import { shellDescription } from "./reporters/bash.js";
 import { grepPath } from "./reporters/search.js";
 
@@ -155,9 +150,6 @@ export type ToolUpdateMeta = {
     exit_code: number | null;
     signal: string | null;
   };
-  /* The client-neutral plan file of an ExitPlanMode, for a client that opted
-     into it (`docs/air-extensions.md#client-neutral-plan-file`). */
-  planFile?: NeutralPlanFile;
 };
 
 /** The result fields of a tool call report, before the status and the tool name. */
@@ -329,20 +321,15 @@ export class AcpToolCallRenderer {
    * streaming input. It carries no content: content built from partial input
    * is misleading (an Edit without its `new_string` renders as a deletion) or
    * invalid. AIR gets no `rawInput`, which goes out once it is complete. Every
-   * other client gets the partial input as `rawInput`, a neutral diffPatch
-   * client without the file text that the diff will hold.
+   * other client gets the partial input as `rawInput`.
    */
   partialRefinement(toolUse: Pick<ToolUse, "id" | "name">, input: unknown, cwd?: string) {
     const facts = this.facts({ name: toolUse.name, input }, cwd);
     return {
-      _meta: this.toolUseMeta({ id: toolUse.id, name: toolUse.name, input }, cwd),
+      _meta: this.toolUseMeta({ name: toolUse.name, input }, cwd),
       toolCallId: toolUse.id,
       sessionUpdate: "tool_call_update",
-      ...(this.capabilities.air.client
-        ? {}
-        : {
-            rawInput: this.capabilities.neutralDiffPatch ? this.rawInput(facts, input) : input,
-          }),
+      ...(this.capabilities.air.client ? {} : { rawInput: input }),
       title: facts.title,
       kind: facts.kind,
       ...(facts.locations ? { locations: facts.locations } : {}),
@@ -368,8 +355,6 @@ export class AcpToolCallRenderer {
     } = {},
   ): RequestPermissionRequest["toolCall"] {
     const facts = this.facts(toolUse, options.cwd);
-    const planFile = this.planFileMeta(toolUse);
-    const meta = planFile.planFile ? { ...options.meta, ...planFile } : options.meta;
     if (!this.capabilities.air.client) {
       // The upstream shape: the whole tool call again. A v2 client also gets
       // the exact preview patch, which the tool call does not show, but not the
@@ -382,16 +367,13 @@ export class AcpToolCallRenderer {
         toolCallId: toolUse.id,
         name: toolUse.name,
         ...(this.capabilities.v2 ? {} : { status: "pending" as const }),
-        // A neutral diffPatch client gets the diff, so not its file text again.
-        rawInput: this.capabilities.neutralDiffPatch
-          ? this.rawInput(facts, toolUse.input)
-          : toolUse.input,
+        rawInput: toolUse.input,
         title: options.title ?? facts.title,
         kind: facts.kind,
         content:
           content.length === 0 && options.fallbackContent ? options.fallbackContent : content,
         ...(facts.locations !== undefined || options.extraLocations?.length ? { locations } : {}),
-        ...(meta ? { _meta: meta } : {}),
+        ...(options.meta ? { _meta: options.meta } : {}),
       };
     }
     return {
@@ -402,7 +384,7 @@ export class AcpToolCallRenderer {
       ...(options.extraLocations?.length
         ? { locations: [...(facts.locations ?? []), ...options.extraLocations] }
         : {}),
-      ...(meta ? { _meta: meta } : {}),
+      ...(options.meta ? { _meta: options.meta } : {}),
     };
   }
 
@@ -561,7 +543,6 @@ export class AcpToolCallRenderer {
         ...(resultMeta?.terminal_exit && !options.running
           ? { terminal_exit: resultMeta.terminal_exit }
           : {}),
-        ...this.planFileMeta(toolUse),
       } satisfies ToolUpdateMeta,
       toolCallId: toolUse.id,
       sessionUpdate: "tool_call_update",
@@ -622,16 +603,9 @@ export class AcpToolCallRenderer {
       ? await reporter.hookResult(toolResponse, { cwd, capabilities: this.capabilities })
       : {};
     if (!this.keepsMeta) {
-      // The upstream shape: the whole tool_response, on every hook. A neutral
-      // diffPatch client gets the file change from the diff, so not its text again.
-      const response =
-        this.capabilities.neutralDiffPatch && FILE_EDIT_TOOLS.has(toolUse.name)
-          ? withoutFileText(toolResponse)
-          : toolResponse;
+      // The upstream shape: the whole tool_response, on every hook.
       return {
-        _meta: {
-          claudeCode: { toolResponse: response, toolName: toolUse.name },
-        } satisfies ToolUpdateMeta,
+        _meta: { claudeCode: { toolResponse, toolName: toolUse.name } } satisfies ToolUpdateMeta,
         toolCallId: toolUse.id,
         sessionUpdate: "tool_call_update",
         ...(change.content ? { content: change.content } : {}),
@@ -813,14 +787,13 @@ export class AcpToolCallRenderer {
   }
 
   /**
-   * `rawInput`. For AIR and a neutral diffPatch client, without the file text
-   * that a diff holds. For AIR, with the path of the plan file in place of the
-   * plan text.
+   * `rawInput`. For AIR, without the file text that a diff holds, and with
+   * the path of the plan file in place of the plan text.
    */
   rawInput(facts: ToolUseFacts, rawInput: unknown): unknown {
     if (facts.planFilePath) return planFileInput(rawInput, facts.planFilePath);
     if (
-      !(this.capabilities.air.client || this.capabilities.neutralDiffPatch) ||
+      !this.capabilities.air.client ||
       !facts.fileTextKeys ||
       !rawInput ||
       typeof rawInput !== "object" ||
@@ -853,10 +826,7 @@ export class AcpToolCallRenderer {
    * standard `title`, which clients use as the command preview. Every other
    * client gets only the upstream tool name.
    */
-  toolUseMeta(
-    toolUse: { id?: string; name: string; input?: unknown },
-    cwd?: string,
-  ): ToolUpdateMeta {
+  toolUseMeta(toolUse: { name: string; input?: unknown }, cwd?: string): ToolUpdateMeta {
     const input =
       toolUse.input !== null && typeof toolUse.input === "object"
         ? (toolUse.input as Record<string, unknown>)
@@ -868,10 +838,7 @@ export class AcpToolCallRenderer {
     const skillName =
       toolUse.name === "Skill" && typeof input.skill === "string" ? input.skill : undefined;
     const subagent = toolUse.name === "Agent" || toolUse.name === "Task";
-    const planFile = this.planFileMeta(toolUse);
-    if (!this.capabilities.air.client) {
-      return { claudeCode: { toolName: toolUse.name }, ...planFile };
-    }
+    if (!this.capabilities.air.client) return { claudeCode: { toolName: toolUse.name } };
     let meta: Record<string, unknown> = { claudeCode: { toolName: toolUse.name } };
     if (description) meta = withAirMeta(meta, AIR_COMMAND_TITLE_KEY, description);
     if (subagent) meta = withAirMeta(meta, AIR_SUBAGENT_KEY, true);
@@ -884,55 +851,11 @@ export class AcpToolCallRenderer {
     }
     const mcp = mcpToolName(toolUse.name);
     if (mcp) meta = withAirMeta(meta, AIR_MCP_KEY, mcp);
-    return { ...meta, ...planFile } as ToolUpdateMeta;
-  }
-
-  /**
-   * The client-neutral `_meta.planFile` of an ExitPlanMode report, for a
-   * client that opted into it, once the input holds the plan. It sits next to
-   * the plan text: `rawInput` and `content` stay those of a client without it.
-   */
-  private planFileMeta(toolUse: {
-    id?: string;
-    name: string;
-    input?: unknown;
-  }): Pick<ToolUpdateMeta, "planFile"> {
-    if (!this.capabilities.neutralPlanFile || toolUse.name !== "ExitPlanMode" || !toolUse.id) {
-      return {};
-    }
-    const planFile = neutralPlanFile(toolUse.id, toolUse.input);
-    return planFile ? { [NEUTRAL_PLAN_FILE_KEY]: planFile } : {};
+    return meta as ToolUpdateMeta;
   }
 }
 
 /** The input with the path of the plan file in place of the plan text. */
-/** The tools whose PostToolUse `tool_response` holds the text of a file change. */
-const FILE_EDIT_TOOLS = new Set(["Edit", "Write"]);
-
-/**
- * The `tool_response` fields of an Edit or a Write that hold file text: the
- * written text, the previous file, the old and new strings, and the hunks,
- * which can hold every line of a rewritten file. The diff conveys them all.
- */
-const FILE_TEXT_RESPONSE_KEYS = [
-  "content",
-  "originalFile",
-  "oldString",
-  "newString",
-  "structuredPatch",
-  "gitDiff",
-];
-
-/** A `tool_response` of an Edit or a Write without its file text. */
-function withoutFileText(toolResponse: unknown): unknown {
-  if (!toolResponse || typeof toolResponse !== "object" || Array.isArray(toolResponse)) {
-    return toolResponse;
-  }
-  const response = { ...(toolResponse as Record<string, unknown>) };
-  for (const key of FILE_TEXT_RESPONSE_KEYS) delete response[key];
-  return response;
-}
-
 function planFileInput(rawInput: unknown, planFilePath: string): Record<string, unknown> {
   const input =
     rawInput && typeof rawInput === "object" && !Array.isArray(rawInput)

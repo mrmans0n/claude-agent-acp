@@ -63,12 +63,6 @@ const air = (...capabilities: string[]): ClientCapabilities => ({
 const REWIND_CLIENT = air(AIR_SESSION_REWIND_CAPABILITY);
 /** A client of `session/rewind`. */
 const STANDARD_CLIENT: ClientCapabilities = { session: { cursors: {}, rewind: {} } };
-/** A client that is not AIR and opts into the client-neutral `sessionRewind`. */
-const neutral = (sessionRewind: unknown): ClientCapabilities => ({
-  session: { cursors: {} },
-  _meta: { sessionRewind },
-});
-const NEUTRAL_REWIND_CLIENT = neutral({ version: 1 });
 
 function user(uuid: string, content: unknown) {
   return {
@@ -226,64 +220,11 @@ describe("session rewind on v1", { timeout: 10_000 }, () => {
       })) as InitializeResponse;
       const listed = (response._meta as any)?.jetbrains?.air?.capabilities ?? [];
       expect(listed.includes(AIR_SESSION_REWIND_CAPABILITY)).toBe(advertised);
-      expect((response._meta as any)?.sessionRewind).toBeUndefined();
-    });
-
-    it.each([
-      ["version 1", { version: 1 }, { version: 1 }],
-      ["a later version", { version: 2 }, { version: 1 }],
-      ["true", true, undefined],
-      ["no version", {}, undefined],
-      ["version 0", { version: 0 }, undefined],
-    ])("answers a neutral opt-in with %s at top level", async (_, optIn, advertised) => {
-      const response = (await agent.initialize({
-        protocolVersion: 1,
-        clientCapabilities: neutral(optIn),
-      })) as InitializeResponse;
-      expect((response._meta as any)?.sessionRewind).toEqual(advertised);
-      // The client stays a non-AIR client: no AIR capability list.
-      expect((response._meta as any)?.jetbrains).toBeUndefined();
-    });
-
-    // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
-    // subagents (the RFD form, as Alas does); the client-neutral sessionRewind stays a top-level
-    // sibling of it.
-    it("answers a neutral opt-in next to the subagents sessionRead of a client that declares subagents", async () => {
-      const response = (await agent.initialize({
-        protocolVersion: 1,
-        clientCapabilities: { ...NEUTRAL_REWIND_CLIENT, subagents: {} },
-      })) as InitializeResponse;
-      expect((response._meta as any)?.sessionRewind).toEqual({ version: 1 });
-      expect((response._meta as any)?.sessionRead).toEqual({
-        supported: true,
-        subagents: {},
-        filters: { subagents: {} },
-      });
-    });
-
-    // v0.117.0 (#1750) adds modelList to the AIR capability list of initialize; the
-    // client-neutral sessionRewind stays a top-level sibling of jetbrains.
-    it("answers a neutral opt-in next to the AIR modelList of an AIR client that declares sessionRewind", async () => {
-      const response = (await agent.initialize({
-        protocolVersion: 1,
-        clientCapabilities: {
-          _meta: {
-            sessionRewind: { version: 1 },
-            jetbrains: { air: { version: 1, capabilities: ["sessionRewind"] } },
-          },
-        },
-      })) as InitializeResponse;
-      expect((response._meta as any)?.sessionRewind).toEqual({ version: 1 });
-      expect((response._meta as any)?.jetbrains?.air?.capabilities).toEqual(
-        expect.arrayContaining(["sessionRewind", "modelList"]),
-      );
     });
 
     it.each([
       ["a client that declares sessionRewind", REWIND_CLIENT, { fork: {}, rewind: {} }],
       ["a client that declares session.rewind", STANDARD_CLIENT, { fork: {}, rewind: {} }],
-      ["a client of the neutral form", NEUTRAL_REWIND_CLIENT, { fork: {}, rewind: {} }],
-      ["a client whose neutral opt-in is malformed", neutral(true), { fork: {} }],
       ["an AIR client that does not", air(), { fork: {} }],
       ["a client that is not AIR", { session: { cursors: {} } }, { fork: {} }],
     ])("puts rewind on the cursors of %s", async (_, capabilities, expected) => {
@@ -294,23 +235,6 @@ describe("session rewind on v1", { timeout: 10_000 }, () => {
         .filter(isCursorBeforeMessage);
       expect(cursors.map((cursor) => cursor.cursorId)).toEqual(["before:u2", "before:u3"]);
       for (const cursor of cursors) expect(cursor.capabilities).toEqual(expected);
-    });
-
-    // v0.116.0 (#1792): a replay also ends with the end cursor `after:<uuid>`, which
-    // `_session/rewind` does not take. A client of the neutral form gets it with fork
-    // alone, as an AIR client does, and keeps rewind on the cursors before messages.
-    it("puts rewind on the cursors before messages and not on the end cursor of a client of the neutral form", async () => {
-      await start(NEUTRAL_REWIND_CLIENT);
-      await (agent as any).replaySessionHistory("s");
-      const cursors = updates
-        .map((notification) => notification.update)
-        .filter((update) => update.sessionUpdate === "cursor_update")
-        .map((update) => [update.cursorId, Object.keys(update.capabilities).sort()]);
-      expect(cursors).toEqual([
-        ["before:u2", ["fork", "rewind"]],
-        ["before:u3", ["fork", "rewind"]],
-        ["after:u3", ["fork"]],
-      ]);
     });
   });
 
@@ -352,74 +276,28 @@ describe("session rewind on v1", { timeout: 10_000 }, () => {
         ["before:u2", ["fork", "rewind"]],
       ]);
     });
-
-    // v0.117.1 (#1825) removed the accepted-plan context restart, and with it the one
-    // exception to rewind on a cursor before a message besides compaction: a session whose
-    // context was cleared. A client of the neutral form gets rewind on every such cursor,
-    // in a replay and live.
-    it("puts rewind on every cursor before a message of a client of the neutral form, in a replay and live", async () => {
-      const sessionId = await start(NEUTRAL_REWIND_CLIENT);
-      updates.length = 0;
-      await (agent as any).replaySessionHistory(sessionId);
-      await prompt(sessionId, "first");
-      await prompt(sessionId, "second");
-
-      // Two from the replay, two live prompts.
-      expect(cursorsOf().map(([, capabilities]) => capabilities)).toEqual(
-        Array(4).fill(["fork", "rewind"]),
-      );
-    });
   });
 
   describe("rewinding", () => {
-    it.each([
-      ["an AIR client", REWIND_CLIENT],
-      ["a client of the neutral form", NEUTRAL_REWIND_CLIENT],
-    ])(
-      "recreates the same session at the cut, with the user's choices, for %s",
-      async (_, client) => {
-        const sessionId = await start(client);
-        await agent.setSessionConfigOption({ sessionId, configId: "model", value: "opus" });
-        const before = queries[0]!;
+    it("recreates the same session at the cut, with the user's choices", async () => {
+      const sessionId = await start();
+      await agent.setSessionConfigOption({ sessionId, configId: "model", value: "opus" });
+      const before = queries[0]!;
 
-        expect(await rewind(sessionId)).toEqual({ rewound: true });
+      expect(await rewind(sessionId)).toEqual({ rewound: true });
 
-        // `_session/rewind` sends no `session_rewound`, unlike `session/rewind`.
-        expect(updates.map(({ update }) => update.sessionUpdate)).not.toContain("session_rewound");
-        expect(before.close).toHaveBeenCalled();
-        const resumed = queries.at(-1)!;
-        expect(resumed.request.options).toMatchObject({
-          resume: sessionId,
-          resumeSessionAt: "a2",
-          resumeDropsTurn: "u3",
-        });
-        expect(resumed.state.model).toBe("opus");
-        expect(agent.sessions[sessionId]!.query).toBe(resumed);
-        // The reader runs: a prompt reaches the resumed query and ends its turn.
-        expect(await prompt(sessionId, "edited")).toMatchObject({ stopReason: "end_turn" });
-        expect(resumed.prompts).toHaveLength(1);
-      },
-    );
-
-    // v0.119.2 (#1907): every v1 rewind answers once the closed query has ended, as the old
-    // process writes the dropped branch to the transcript while it exits. The
-    // `_session/rewind` of a client of the neutral form waits for it too.
-    it("answers the _session/rewind of a client of the neutral form once the closed query has ended", async () => {
-      const sessionId = await start(NEUTRAL_REWIND_CLIENT);
-      await prompt(sessionId);
-      const exit = deferred();
-      exitGate = exit.promise;
-      let answered = false;
-      const rewound = agent
-        .airRewindSession({ sessionId, cursorId: "before:u3" })
-        .then(() => (answered = true));
-
-      await vi.waitFor(() => expect(agent.sessions[sessionId]!.query).toBe(queries[1]));
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      expect(answered).toBe(false);
-      exit.resolve();
-      expect(await rewound).toBe(true);
-      expect(updates.map(({ update }) => update.sessionUpdate)).not.toContain("session_rewound");
+      expect(before.close).toHaveBeenCalled();
+      const resumed = queries.at(-1)!;
+      expect(resumed.request.options).toMatchObject({
+        resume: sessionId,
+        resumeSessionAt: "a2",
+        resumeDropsTurn: "u3",
+      });
+      expect(resumed.state.model).toBe("opus");
+      expect(agent.sessions[sessionId]!.query).toBe(resumed);
+      // The reader runs: a prompt reaches the resumed query and ends its turn.
+      expect(await prompt(sessionId, "edited")).toMatchObject({ stopReason: "end_turn" });
+      expect(resumed.prompts).toHaveLength(1);
     });
 
     it("gives the edited message a cursor after the entity that the client keeps, and rewinds again", async () => {
@@ -889,9 +767,7 @@ describe("session rewind on v1", { timeout: 10_000 }, () => {
     it.each([
       ["an AIR client that did not declare sessionRewind", air(), "_session/rewind"],
       ["a client that is not AIR", { session: { cursors: {} } }, "_session/rewind"],
-      ["a client whose neutral opt-in is malformed", neutral(true), "_session/rewind"],
       ["a client that did not declare session.rewind", REWIND_CLIENT, "session/rewind"],
-      ["a client of the neutral form", NEUTRAL_REWIND_CLIENT, "session/rewind"],
     ])("answers method not found to %s", async (_, clientCapabilities, method) => {
       let created!: ClaudeAcpAgent;
       const connection = acpClient({ name: "rewind-test" }).connect(

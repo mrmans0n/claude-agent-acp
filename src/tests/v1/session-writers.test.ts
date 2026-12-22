@@ -14,6 +14,7 @@ import type { AcpClient } from "../../acp-client.js";
 import { ClaudeAcpAgent } from "../../v1/acp-agent.js";
 import { LiveSessionRegistry } from "../../session-index/live-registry.js";
 import { SessionWriters } from "../../v1/session-writers.js";
+import { initializeClient } from "../helpers.js";
 import { mockSessionState } from "./session-doubles.js";
 
 vi.mock("@anthropic-ai/claude-agent-sdk", async (importOriginal) => {
@@ -81,21 +82,15 @@ describe("the writer guard", () => {
     );
   /** A pid of a process that ended. */
   const deadPid = () => spawnSync(process.execPath, ["-e", ""]).pid!;
-  const newAgent = async (capabilities: string[] | "neutral") => {
+  const newAgent = async (capabilities: string[]) => {
     await agent?.dispose();
     agent = new ClaudeAcpAgent(
       { sessionUpdate: async (_update: SessionNotification) => {} } as unknown as AcpClient,
       { log: () => {}, error: () => {} },
     );
-    return agent.initialize({
-      protocolVersion: 1,
-      clientCapabilities: {
-        _meta:
-          capabilities === "neutral"
-            ? { sessionWriterGuard: { version: 1 } }
-            : { jetbrains: { air: { version: 1, capabilities } } },
-      } as ClientCapabilities,
-    });
+    await initializeClient(agent, {
+      _meta: { jetbrains: { air: { version: 1, capabilities } } },
+    } as ClientCapabilities);
   };
   const load = () => agent.loadSession({ sessionId, cwd, mcpServers: [] });
   const resume = () => agent.resumeSession({ sessionId, cwd, mcpServers: [] });
@@ -143,39 +138,6 @@ describe("the writer guard", () => {
 
     await expect(load()).rejects.toMatchObject(refusal);
     await expect(resume()).rejects.toMatchObject(refusal);
-    for (const start of starts) expect(start).not.toHaveBeenCalled();
-  });
-
-  it("refuses a held session for a client that declared the client-neutral form", async () => {
-    const initialized = await newAgent("neutral");
-    await register(process.pid);
-    const starts = stubStart();
-
-    expect(initialized._meta?.sessionWriterGuard).toEqual({ version: 1 });
-    await expect(load()).rejects.toMatchObject(refusal);
-    await expect(resume()).rejects.toMatchObject(refusal);
-    for (const start of starts) expect(start).not.toHaveBeenCalled();
-  });
-
-  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-  // (#1906 rewrote the call site of their AIR marker): a client that declares them next to the
-  // client-neutral writer guard, as Alas does, gets both and keeps the refusal.
-  it("refuses a held session for a client that declares the client-neutral form and the provider-neutral async tasks", async () => {
-    await agent?.dispose();
-    agent = new ClaudeAcpAgent(
-      { sessionUpdate: async (_update: SessionNotification) => {} } as unknown as AcpClient,
-      { log: () => {}, error: () => {} },
-    );
-    const initialized = await agent.initialize({
-      protocolVersion: 1,
-      clientCapabilities: { _meta: { sessionWriterGuard: { version: 1 }, "async-tasks": true } },
-    });
-    await register(process.pid);
-    const starts = stubStart();
-
-    expect(initialized._meta?.sessionWriterGuard).toEqual({ version: 1 });
-    expect(initialized._meta?.["async-tasks"]).toMatchObject({ version: 1, actions: ["stop"] });
-    await expect(load()).rejects.toMatchObject(refusal);
     for (const start of starts) expect(start).not.toHaveBeenCalled();
   });
 
