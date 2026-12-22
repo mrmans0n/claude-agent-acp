@@ -16859,6 +16859,53 @@ describe("skill commands in available_commands_update", () => {
     });
   });
 
+  // v0.119.1 (#1874) gives the v1 sessions map no prototype, so the session id `__proto__`
+  // names no live session: its resume starts a session like any other, and the command
+  // list that goes out after the response marks its skill in the client-neutral form.
+  it("marks a skill in the client-neutral form in a session resumed as __proto__", async () => {
+    const sessionUpdate = vi.fn(async (_notification: SessionNotification) => {});
+    const agent = new ClaudeAcpAgent({ sessionUpdate } as unknown as AcpClient, {
+      log: () => {},
+      error: () => {},
+    });
+    await agent.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { _meta: { commandPresentation: { version: 1 } } },
+    });
+    vi.spyOn(agent as any, "createSession").mockImplementation(async (_params, options: any) => {
+      const sessionId = options.resume as string;
+      const input = new Pushable<any>();
+      async function* idle() {
+        yield* input;
+      }
+      agent.sessions[sessionId] = mockSessionState(
+        {
+          cwd,
+          query: Object.assign(wrapQuery(idle()), {
+            supportedCommands: async () => [
+              { name: "review", description: "Review the diff", argumentHint: "" },
+            ],
+          }),
+        },
+        agent,
+        sessionId,
+      );
+      return { sessionId, configOptions: [] };
+    });
+
+    await agent.resumeSession({ sessionId: "__proto__", cwd, mcpServers: [] });
+    const commands = () =>
+      sessionUpdate.mock.calls
+        .map(([notification]) => notification)
+        .find((notification) => notification.update.sessionUpdate === "available_commands_update");
+    await vi.waitFor(() => expect(commands()).toBeDefined());
+
+    expect(commands()?.sessionId).toBe("__proto__");
+    expect(
+      (commands()?.update as any).availableCommands.find((c: any) => c.name === "review")?._meta,
+    ).toEqual({ commandPresentation: { version: 1, kind: "skill", skillPath } });
+  });
+
   it.each([true, { version: 1.5 }, { version: "1" }, { version: 0 }, {}])(
     "gives a client whose commandPresentation opt-in is %j no skill record",
     async (optIn) => {
@@ -18683,6 +18730,7 @@ describe("session/close", () => {
     const agent = createMockAgent();
 
     await expect(agent.closeSession({ sessionId: "non-existent" })).resolves.toEqual({});
+    await expect(agent.closeSession({ sessionId: "__proto__" })).resolves.toEqual({});
     injectSession(agent, "session-1");
     await agent.closeSession({ sessionId: "session-1" });
     await expect(agent.closeSession({ sessionId: "session-1" })).resolves.toEqual({});

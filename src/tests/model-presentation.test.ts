@@ -4,6 +4,7 @@ import {
   applyAvailableModelsAllowlist,
   buildModelConfigOption,
   getAvailableModels,
+  modelRows,
   narrowToGatewayModels,
 } from "../session-model.js";
 import { cliSettingsReport } from "./helpers.js";
@@ -158,6 +159,36 @@ describe("versioned model display names", () => {
     expect(state.availableModels.map((model) => model.name)).toEqual(["Opus (1M context)", "Opus"]);
   });
 
+  it("describes the default row by the versioned name of the model it runs", () => {
+    // The rows of Claude Code 2.1.355 for an API key.
+    const models: ModelInfo[] = [
+      {
+        value: "default",
+        resolvedModel: "claude-opus-5-6",
+        displayName: "Default (recommended)",
+        description: "Use the default model (currently Opus 5.6) · $4/$20 per Mtok",
+      },
+      {
+        value: "opus",
+        resolvedModel: "claude-opus-5-6",
+        displayName: "Opus",
+        description: "Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok",
+      },
+    ];
+    expect(
+      buildModelConfigOption(
+        { availableModels: modelRows(models), currentModelId: "default" },
+        models,
+        false,
+      ),
+    ).toMatchObject({
+      options: [
+        { value: "default", name: "Default (recommended)", description: "Opus 5.6" },
+        { value: "opus", name: "Opus 5.6" },
+      ],
+    });
+  });
+
   it("distinguishes allowlisted aliases and pins that inherit the same SDK label", async () => {
     const sdkModels: ModelInfo[] = [
       { value: "default", displayName: "Default (recommended)", description: "" },
@@ -280,6 +311,44 @@ describe("model option currentValue is one of its options", () => {
         expect(option.currentValue).toBe(current);
       },
     );
+
+    // v0.119.1 (#1897) describes the `default` row by the versioned name of the model it
+    // runs. This form only names a row: the `default` row stays, with that description,
+    // next to the record that names the row of the same model.
+    it("names the running default's row next to the default row that upstream describes by its versioned name", () => {
+      // The rows of Claude Code 2.1.355 for an API key, as in #1897's test.
+      const infos: ModelInfo[] = [
+        {
+          value: "default",
+          resolvedModel: "claude-opus-5-6",
+          displayName: "Default (recommended)",
+          description: "Use the default model (currently Opus 5.6) · $4/$20 per Mtok",
+        },
+        {
+          value: "opus",
+          resolvedModel: "claude-opus-5-6",
+          displayName: "Opus",
+          description: "Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok",
+        },
+      ];
+
+      expect(
+        buildModelConfigOption(
+          { availableModels: modelRows(infos), currentModelId: "default" },
+          infos,
+          false,
+          false,
+          true,
+        ),
+      ).toMatchObject({
+        currentValue: "default",
+        _meta: { recommendedConfigValue: { version: 1, value: "opus" } },
+        options: [
+          { value: "default", name: "Default (recommended)", description: "Opus 5.6" },
+          { value: "opus", name: "Opus 5.6" },
+        ],
+      });
+    });
 
     it("sends no record when no row matches the running default exactly", () => {
       const defaultRow: ModelInfo = {

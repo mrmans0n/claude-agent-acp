@@ -9,12 +9,18 @@ import type {
   SessionConfigOption,
   SystemPrompt,
 } from "@agentclientprotocol/sdk/unstable";
-import { forkSession, getSessionMessages, type Options } from "@anthropic-ai/claude-agent-sdk";
+import {
+  forkSession,
+  getSessionMessages,
+  type ModelInfo,
+  type Options,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeAcpAgent as ClaudeAcpAgentType } from "../../v1/acp-agent.js";
 import type { AcpClient } from "../../acp-client.js";
 import type { AcpSessionNotification } from "../../acp-subagents.js";
 import { ALLOW_BYPASS } from "../../permissions/modes.js";
 import { NativeSubagentRuntime } from "../../native-subagents.js";
+import { buildModelConfigOption, modelRows } from "../../session-model.js";
 import { setModelRefusal, sideloadRefusal, startupFailure } from "../helpers.js";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -753,6 +759,23 @@ describe("createSession options merging", () => {
       const state = agent.sessions[sessionId]?.promptSuggestions;
       state?.resultArrived();
       expect(state?.suggested("Run the tests", false).length).toBe(sent);
+    });
+
+    // v0.119.1 (#1874) gives the v1 sessions map no prototype, so the session id
+    // `__proto__` names no live session: its load starts a session like any other, and
+    // that session keeps the prediction state of a client of the client-neutral form.
+    it("keeps the prediction state for a client of the client-neutral form in a session loaded as __proto__", async () => {
+      await agent.initialize({ protocolVersion: 1, clientCapabilities: NEUTRAL });
+      await agent.loadSession({ sessionId: "__proto__", cwd: process.cwd(), mcpServers: [] });
+      await new Promise((resolve) => setTimeout(resolve, 0));
+
+      expect(Object.hasOwn(agent.sessions, "__proto__")).toBe(true);
+      const state = agent.sessions["__proto__"].promptSuggestions;
+      state?.prompted("prompt-1");
+      state?.resultArrived();
+      const sent = state?.suggested("Run the tests", false);
+      expect(sent).toHaveLength(1);
+      expect(JSON.stringify(sent)).toContain('"id":"prompt-1"');
     });
 
     it("lets a caller turn it off", async () => {
@@ -2148,6 +2171,57 @@ describe("createSession options merging", () => {
           value: "claude-haiku-4-5",
         });
         expect(entryMetas(set)).toEqual(neutralExpected);
+      });
+
+      // v0.119.1 (#1897) describes the `default` row by the versioned name of the model it
+      // runs. In the client-neutral form that row names the efforts of the same model.
+      it("names the efforts of the model that the default row runs and that its description names", () => {
+        // The rows of Claude Code 2.1.355 for an API key, as in #1897's test, with the
+        // effort levels of Opus 5.6.
+        const infos: ModelInfo[] = [
+          {
+            value: "default",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Default (recommended)",
+            description: "Use the default model (currently Opus 5.6) · $4/$20 per Mtok",
+          },
+          {
+            value: "opus",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Opus",
+            description: "Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+          },
+        ];
+        const opusEfforts = {
+          reasoningEfforts: {
+            version: 1,
+            values: ["low", "medium", "high", "xhigh", "max"],
+            recommended: "medium",
+          },
+        };
+
+        expect(
+          buildModelConfigOption(
+            { availableModels: modelRows(infos), currentModelId: "default" },
+            infos,
+            false,
+            false,
+            false,
+            true,
+          ),
+        ).toMatchObject({
+          options: [
+            {
+              value: "default",
+              name: "Default (recommended)",
+              description: "Opus 5.6",
+              _meta: opusEfforts,
+            },
+            { value: "opus", name: "Opus 5.6", _meta: opusEfforts },
+          ],
+        });
       });
 
       // v0.117.1 (#1816): after a model switch the effort option shows the level that Claude
@@ -3709,6 +3783,39 @@ describe("createSession options merging", () => {
             },
           },
         ]);
+      });
+
+      // v0.119.1 (#1874) gives the v1 sessions map no prototype, so the session id
+      // `__proto__` names no live session: its load replays the stored history like any
+      // other, and the neutral end event, with the load's id, is the last update before the
+      // load's response.
+      it("ends the neutral replay of a load of the session id __proto__", async () => {
+        sessionMessages = [userMessage("u1", "first")];
+        const updates: SessionNotification[] = [];
+        let atResponse: SessionNotification[] = [];
+        await (
+          await endAgent(updates, undefined, NEUTRAL_END_CLIENT)
+        )
+          .loadSession({
+            sessionId: "__proto__",
+            cwd: process.cwd(),
+            mcpServers: [],
+            _meta: { loadReplayEnd: { id: "load-proto" } },
+          })
+          .then(() => (atResponse = [...updates]));
+        await new Promise((resolve) => setTimeout(resolve, 0));
+
+        expect(atResponse.map(({ update }) => update.sessionUpdate)).toEqual([
+          "user_message_chunk",
+          "session_info_update",
+        ]);
+        expect(atResponse.at(-1)).toEqual({
+          sessionId: "__proto__",
+          update: {
+            sessionUpdate: "session_info_update",
+            _meta: { loadReplayEnd: { version: 1, id: "load-proto" } },
+          },
+        });
       });
 
       // v0.114.0 (#1729) renders a stored session for `_session/read` as a
