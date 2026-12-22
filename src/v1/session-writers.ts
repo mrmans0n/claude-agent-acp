@@ -31,6 +31,34 @@ export type HeldSession = {
  */
 export const SESSION_HELD_REASON = "thread_active_writer";
 
+/** The top-level `_meta` key of the client-neutral writer guard. */
+export const NEUTRAL_SESSION_WRITER_GUARD_KEY = "sessionWriterGuard";
+const NEUTRAL_SESSION_WRITER_GUARD_VERSION = 1;
+
+/**
+ * Whether `initialize.clientCapabilities._meta.sessionWriterGuard` is an
+ * object whose `version` is an integer of at least 1: a client that is not
+ * AIR asks for the refusal of a session that another live process holds.
+ */
+export function clientOptsIntoNeutralSessionWriterGuard(capabilities: unknown): boolean {
+  const meta = (capabilities as { _meta?: unknown } | null | undefined)?._meta;
+  const optIn = (meta as Record<string, unknown> | null | undefined)?.[
+    NEUTRAL_SESSION_WRITER_GUARD_KEY
+  ];
+  if (!optIn || typeof optIn !== "object" || Array.isArray(optIn)) return false;
+  const version = (optIn as { version?: unknown }).version;
+  return (
+    typeof version === "number" &&
+    Number.isInteger(version) &&
+    version >= NEUTRAL_SESSION_WRITER_GUARD_VERSION
+  );
+}
+
+/** The agent side of the client-neutral writer guard, for the initialize `_meta`. */
+export function neutralSessionWriterGuardCapability(): { version: number } {
+  return { version: NEUTRAL_SESSION_WRITER_GUARD_VERSION };
+}
+
 /**
  * The spawn hooks of the query options. The SDK reads them, but its typings
  * do not have them.
