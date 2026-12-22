@@ -4,29 +4,35 @@
  * core and the v2 core.
  */
 import type { SDKPartialAssistantMessage } from "@anthropic-ai/claude-agent-sdk";
+import type { BetaRawContentBlockDelta } from "@anthropic-ai/sdk/resources/beta.mjs";
+import { isNarration, NARRATION_BLOCK_MS } from "./narration.js";
 
-/**
- * Text or thinking that streamed live as deltas, accumulated per block.
- * Thinking is `held` while its block streams: nothing of it has gone out
- * (see `completedThinking`).
- */
+/** Text or thinking that streamed live as deltas, accumulated per block. */
 export type StreamedBlock = {
   index: number;
   type: "text" | "thinking";
   text: string;
-  held: boolean;
+  /**
+   * When a thinking block started (`performance.now()`), until `releasedDelta`
+   * lets it out: nothing of it has gone out.
+   */
+  heldSince?: number;
 };
 
 /**
  * Records the text or thinking that `event` streamed in `streamedBlocks`.
  * Contiguous deltas of the same block (same index and type) extend the
- * current entry; anything else opens a new one, held if it is thinking.
- * Other events change nothing.
+ * current entry; anything else opens a new one. The start of a thinking block
+ * opens a held one. Other events change nothing.
  */
 export function recordStreamedDelta(
   streamedBlocks: StreamedBlock[],
   event: SDKPartialAssistantMessage["event"],
 ): void {
+  if (event.type === "content_block_start" && event.content_block.type === "thinking") {
+    const heldSince = performance.now();
+    streamedBlocks.push({ index: event.index, type: "thinking", text: "", heldSince });
+  }
   if (event.type !== "content_block_delta") return;
   const delta = event.delta;
   const chunk =
@@ -35,40 +41,41 @@ export function recordStreamedDelta(
       : delta.type === "thinking_delta"
         ? { type: "thinking" as const, text: delta.thinking }
         : undefined;
-  // Skip empty deltas (some gateways emit empty thinking chunks — #793):
-  // appending "" is a no-op, but pushing a "" entry would create a block the
-  // `text.length > 0` guard of `unstreamedRemainder` can never consume,
-  // stalling the diff cursor and re-emitting the next block as a duplicate.
+  // Skip empty deltas (some gateways emit empty thinking chunks — #793): an
+  // entry for one would stall the diff cursor of `unstreamedRemainder`, which
+  // then re-emits the next block as a duplicate.
   if (!chunk?.text) return;
   const last = streamedBlocks[streamedBlocks.length - 1];
   if (last && last.index === event.index && last.type === chunk.type) {
     last.text += chunk.text;
   } else {
-    streamedBlocks.push({ index: event.index, ...chunk, held: chunk.type === "thinking" });
+    streamedBlocks.push({ index: event.index, ...chunk });
   }
 }
 
 /**
- * The held thinking block that `event` completes, to send whole. Thinking
- * does not go out delta by delta: only the signature at the end of its block
- * tells narration, which goes out as the reply, from the model's reasoning
- * (see `isNarration`). The signature completes the block, or the end of a
- * block that got none.
+ * What goes out for `delta`, which `streamedBlocks` has recorded. Only the
+ * signature at the end of a thinking block tells narration, which goes out as
+ * the reply, from the model's reasoning (see `isNarration`), so a block is held
+ * while it can be narration, and goes out whole at its signature. Text that
+ * arrives after `NARRATION_BLOCK_MS` is reasoning: the held text goes out with
+ * it, and the rest of the block streams delta by delta.
+ *
+ * Narration that arrived so slowly that it went out as a thought goes out again
+ * at its signature, so that the reply has it.
  */
-export function completedThinking(
-  streamedBlocks: StreamedBlock[],
-  event: SDKPartialAssistantMessage["event"],
-): { type: "thinking"; thinking: string; signature: string } | undefined {
-  const signature =
-    event.type === "content_block_stop"
-      ? ""
-      : event.type === "content_block_delta" && event.delta.type === "signature_delta"
-        ? event.delta.signature
-        : undefined;
-  const last = streamedBlocks[streamedBlocks.length - 1];
-  if (signature === undefined || !last?.held) return undefined;
-  last.held = false;
-  return { type: "thinking", thinking: last.text, signature };
+export function releasedDelta(streamedBlocks: StreamedBlock[], delta: BetaRawContentBlockDelta) {
+  const block = streamedBlocks[streamedBlocks.length - 1];
+  const signature = delta.type === "signature_delta" ? delta.signature : "";
+  if (!block?.text) return delta;
+  const whole = { type: "thinking" as const, thinking: block.text, signature };
+  if (block.heldSince === undefined) {
+    if (!isNarration(whole)) return delta;
+  } else if (!signature && performance.now() - block.heldSince < NARRATION_BLOCK_MS) {
+    return undefined;
+  }
+  block.heldSince = undefined;
+  return whole;
 }
 
 /**
@@ -80,17 +87,25 @@ export function completedThinking(
  * the whole block if it never streamed (a non-streaming gateway), and just the
  * tail if the stream was cut short mid-block. Matching on content rather than
  * the message id keeps the dedupe robust for gateways without a stable id.
+ *
+ * Claude Code can rewrite a block after it streamed: it applies a
+ * `MessageDisplay` hook and removes `<cc-memory>` tags. Nothing is left of such
+ * a block if its message has the id that streamed (`streamedMessageId`).
+ * Without that id, it can be another answer, which Claude Code requested after
+ * the stream broke, and is forwarded whole.
+ *
  * Held thinking has not gone out, so its block is forwarded whole. Tool-use
  * and other blocks pass through untouched.
  */
 export function unstreamedRemainder<Block extends { type: string }>(
-  blocks: Block[],
+  message: { id: string; content: Block[] },
   streamedBlocks: StreamedBlock[],
+  streamedMessageId: string | undefined,
 ): Block[] {
-  const delivered = streamedBlocks.filter((block) => !block.held);
+  const delivered = streamedBlocks.filter((block) => block.heldSince === undefined);
   const kept: Block[] = [];
   let streamPos = 0;
-  for (const item of blocks) {
+  for (const item of message.content) {
     if (item.type !== "text" && item.type !== "thinking") {
       kept.push(item);
       continue;
@@ -99,18 +114,14 @@ export function unstreamedRemainder<Block extends { type: string }>(
     const full = (item.type === "text" ? block.text : block.thinking) ?? "";
     // Empty assembled blocks carry nothing: drop them.
     if (full.length === 0) continue;
-    // A streamed block of the same type whose text is a prefix of this one
-    // was already delivered, at least partly. A non-empty streamed text is
-    // required so an empty or aborted streamed block does not swallow it.
+    // A streamed block of the same type whose text is a prefix of this one,
+    // or that this one rewrites, was already delivered, at least partly.
     const streamed = delivered[streamPos];
-    if (
-      streamed &&
-      streamed.type === item.type &&
-      streamed.text.length > 0 &&
-      full.startsWith(streamed.text)
-    ) {
+    const extendsStreamed = streamed && full.startsWith(streamed.text);
+    const sameMessage = message.id && message.id === streamedMessageId;
+    if (streamed?.type === item.type && (extendsStreamed || sameMessage)) {
       streamPos++;
-      const remainder = full.slice(streamed.text.length);
+      const remainder = extendsStreamed ? full.slice(streamed.text.length) : "";
       if (remainder.length === 0) continue;
       kept.push({ ...item, [item.type === "text" ? "text" : "thinking"]: remainder });
       continue;
