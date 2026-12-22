@@ -98,6 +98,13 @@ export class ClientCapabilities {
      * carrying that id. Only ACP v1 reads the opt-in.
      */
     readonly neutralPromptSuggestions: boolean = false,
+    /**
+     * The client opted into the client-neutral model reasoning efforts
+     * (`clientCapabilities._meta.reasoningEfforts`). Each entry of the `model`
+     * option carries `_meta.reasoningEfforts` with its model's effort levels
+     * and the recommended one. Only ACP v1 reads the opt-in.
+     */
+    readonly neutralReasoningEfforts: boolean = false,
   ) {}
 
   /** Whether skill commands carry their kind and `SKILL.md` path, in any form. */
@@ -150,6 +157,7 @@ export class ClientCapabilities {
       !v2 && clientOptsIntoNeutralVersion(capabilities, NEUTRAL_COMMAND_PRESENTATION_KEY),
       !v2 && clientOptsIntoNeutralVersion(capabilities, NEUTRAL_LOAD_REPLAY_END_KEY),
       !v2 && clientOptsIntoNeutralVersion(capabilities, PROMPT_SUGGESTIONS_META_KEY),
+      !v2 && clientOptsIntoNeutralVersion(capabilities, NEUTRAL_REASONING_EFFORTS_KEY),
     );
   }
 }
@@ -242,6 +250,8 @@ export const NEUTRAL_PERMISSION_PRESENTATION_KEY = "permissionPresentation";
 export const NEUTRAL_QUESTION_CUSTOM_ANSWER_KEY = "questionCustomAnswer";
 /** The top-level `_meta` key of the client-neutral recommended config value. */
 export const NEUTRAL_RECOMMENDED_CONFIG_VALUE_KEY = "recommendedConfigValue";
+/** The top-level `_meta` key of the client-neutral model reasoning efforts. */
+export const NEUTRAL_REASONING_EFFORTS_KEY = "reasoningEfforts";
 /** The top-level `_meta` key of the client-neutral command presentation. */
 export const NEUTRAL_COMMAND_PRESENTATION_KEY = "commandPresentation";
 /** The top-level `_meta` key of the client-neutral load replay end, on the
