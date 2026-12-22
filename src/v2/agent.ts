@@ -799,8 +799,9 @@ class V2Agent implements AgentHandle, SessionConnection {
     };
     await this.restarts.settled(sessionId);
     // A concurrent resume of this session started its query: this one then
-    // attaches to the session that it started.
-    await this.startSettled(sessionId);
+    // attaches to the session that it started. `starting` is read again after
+    // the wait: when the start failed, another resume that waited starts one.
+    while (this.starting.has(sessionId)) await this.startSettled(sessionId);
     let session = this.sessions.get(sessionId);
     let replayed: Promise<SessionMessage[]> | undefined;
     if (session) {
@@ -1678,6 +1679,7 @@ class V2Agent implements AgentHandle, SessionConnection {
         this.logger,
         querySettings,
         cliSettings,
+        options.model,
       );
     } catch (error) {
       // Claude Code refused a fresh session's model pin.
@@ -1708,7 +1710,7 @@ class V2Agent implements AgentHandle, SessionConnection {
           recommendedValue: this.air.recommendedValue,
           airClient: this.air.client,
           narrowsModels: routing.narrowsModels,
-          modelSelection: { settings, configured, resumedModel: resumed?.model },
+          modelSelection: { settings, configured, resumedModel: models.aliasedModel },
         },
         (notification) => session.output.emitV1([notification]),
         this.logger,

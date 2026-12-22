@@ -1007,6 +1007,19 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       });
     });
 
+    // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
+    // (#1906 rewrote the call site of their AIR marker); the client-neutral
+    // diffPatch stays a sibling of async-tasks for a client that declares both, as Alas does.
+    it("advertises diffPatch next to the provider-neutral async-tasks of a client that declares both", async () => {
+      const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
+        protocolVersion: 1,
+        clientCapabilities: { _meta: { diffPatch: { version: 1 }, "async-tasks": true } },
+      });
+
+      expect(response._meta?.diffPatch).toEqual({ version: 1, format: "git_patch" });
+      expect(response._meta?.["async-tasks"]).toMatchObject({ version: 1, actions: ["stop"] });
+    });
+
     // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
     // to sessionWriterGuard; the client-neutral diffPatch key stays a top-level sibling of jetbrains.
     it("advertises diffPatch next to the AIR modelList of a client that declares both", async () => {
@@ -1318,6 +1331,19 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
         expect((await initialize({ version: 2 }))._meta?.planFile).toEqual({ version: 1 });
       },
     );
+
+    // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
+    // (#1906 rewrote the call site of their AIR marker); the client-neutral
+    // planFile stays a sibling of async-tasks for a client that declares both, as Alas does.
+    it("advertises planFile next to the provider-neutral async-tasks of a client that declares both", async () => {
+      const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
+        protocolVersion: 1,
+        clientCapabilities: { _meta: { planFile: { version: 1 }, "async-tasks": true } },
+      });
+
+      expect(response._meta?.planFile).toEqual({ version: 1 });
+      expect(response._meta?.["async-tasks"]).toMatchObject({ version: 1, actions: ["stop"] });
+    });
 
     // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
     // to sessionWriterGuard; the client-neutral planFile key stays a top-level sibling of jetbrains.

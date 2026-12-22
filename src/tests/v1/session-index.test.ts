@@ -353,6 +353,22 @@ describe("sessionIndex negotiation", () => {
     });
   });
 
+  // v0.119.2 restacks the provider-neutral async tasks, whose initialize `_meta` the neutral
+  // session index wraps (#1906 rewrote the call site of their AIR marker): a client that
+  // declares both, as Alas does, gets the index next to async-tasks and the rest of `_meta`.
+  it("is advertised under top-level _meta.sessionIndex next to the provider-neutral async-tasks of a client that declares both", async () => {
+    const response = await createAgent().agent.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { _meta: { ...neutral()._meta, "async-tasks": true } },
+    });
+    expect(response._meta).toEqual({
+      sessionRead: { supported: true },
+      steering: { supported: true },
+      sessionIndex: { version: 1, capabilities: indexCapabilities },
+      "async-tasks": { version: 1, controlMethod: "_session/async_task/stop", actions: ["stop"] },
+    });
+  });
+
   // v0.115.0 (#1754): a client that declares subagents (the RFD form, as Alas
   // does) gets the subagents form of sessionRead, next to the neutral session index.
   it("is advertised under top-level _meta.sessionIndex next to the subagents sessionRead of a client that declares subagents", async () => {

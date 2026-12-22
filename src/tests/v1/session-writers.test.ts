@@ -157,6 +157,28 @@ describe("the writer guard", () => {
     for (const start of starts) expect(start).not.toHaveBeenCalled();
   });
 
+  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
+  // (#1906 rewrote the call site of their AIR marker): a client that declares them next to the
+  // client-neutral writer guard, as Alas does, gets both and keeps the refusal.
+  it("refuses a held session for a client that declares the client-neutral form and the provider-neutral async tasks", async () => {
+    await agent?.dispose();
+    agent = new ClaudeAcpAgent(
+      { sessionUpdate: async (_update: SessionNotification) => {} } as unknown as AcpClient,
+      { log: () => {}, error: () => {} },
+    );
+    const initialized = await agent.initialize({
+      protocolVersion: 1,
+      clientCapabilities: { _meta: { sessionWriterGuard: { version: 1 }, "async-tasks": true } },
+    });
+    await register(process.pid);
+    const starts = stubStart();
+
+    expect(initialized._meta?.sessionWriterGuard).toEqual({ version: 1 });
+    expect(initialized._meta?.["async-tasks"]).toMatchObject({ version: 1, actions: ["stop"] });
+    await expect(load()).rejects.toMatchObject(refusal);
+    for (const start of starts) expect(start).not.toHaveBeenCalled();
+  });
+
   it("refuses a load of a session that a live terminal process holds", async () => {
     await newAgent(["nativeSubagentSessions", "sessionWriterGuard"]);
     const terminal = spawn("sleep", ["30"]);

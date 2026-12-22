@@ -21,7 +21,7 @@ import { checklistPlanUpdate, todoWritePlanUpdate, type SubagentChecklists } fro
 import { ClientCapabilities as ToolCallClientCapabilities } from "./tool-calls/client-capabilities.js";
 import type { ToolCallFieldTracker } from "./tool-calls/field-tracker.js";
 import { AcpToolCallRenderer, type ToolUpdateMeta } from "./tool-calls/renderer.js";
-import { completedThinking, recordStreamedDelta, type StreamedBlock } from "./streamed-text.js";
+import { recordStreamedDelta, releasedDelta, type StreamedBlock } from "./streamed-text.js";
 import { parseToolResultMeta } from "./tool-result-meta.js";
 import {
   applyTaskCreate,
@@ -234,7 +234,7 @@ function toolCallRenderer(options?: {
  * Only handles text, image, and thinking chunks for now.
  */
 export function toAcpNotifications(
-  content: string | ContentBlockParam[] | BetaContentBlock[] | BetaRawContentBlockDelta[],
+  content: string | (ContentBlockParam | BetaContentBlock | BetaRawContentBlockDelta)[],
   role: "assistant" | "user",
   sessionId: string,
   toolUseCache: ToolUseCache,
@@ -288,6 +288,9 @@ export function toAcpNotifications(
     cancelled?: boolean;
     // True when the content comes from the history of a loaded session.
     replay?: boolean;
+    // Whether the command of the Bash call `toolCallId` still runs in the
+    // background. Its terminal then stays open after its result.
+    commandRuns?: (toolCallId: string) => boolean | undefined;
   },
 ): SessionNotification[] {
   const taskState = options?.taskState ?? new Map();
@@ -634,6 +637,7 @@ export function toAcpNotifications(
               structured: toolUseResult,
               nonExecution,
               cancelled: options?.cancelled,
+              running: options?.commandRuns?.(chunk.tool_use_id),
             })
             .reverse();
           for (const outputUpdate of rest.reverse()) {
@@ -731,7 +735,7 @@ export function streamEventToAcpNotifications(
     messageId?: string;
     streamedToolInputs?: StreamedToolInputCache;
     // The stream's record for unstreamedRemainder, updated in place. With it,
-    // a thinking block goes out whole when it ends (see completedThinking).
+    // a thinking block is held while it can be narration (see releasedDelta).
     streamedBlocks?: StreamedBlock[];
   },
 ): SessionNotification[] {
@@ -751,18 +755,6 @@ export function streamEventToAcpNotifications(
     toolCallFields: options?.toolCallFields,
     messageId: options?.messageId,
   };
-  const thinking = streamedBlocks && completedThinking(streamedBlocks, event);
-  if (thinking) {
-    return toAcpNotifications(
-      [thinking],
-      "assistant",
-      sessionId,
-      toolUseCache,
-      client,
-      logger,
-      forwardedOptions,
-    );
-  }
   switch (event.type) {
     case "content_block_start": {
       const block = event.content_block;
@@ -832,9 +824,10 @@ export function streamEventToAcpNotifications(
         if (options?.toolCallFields && !options.toolCallFields.apply(update)) return [];
         return [{ sessionId, update }];
       }
-      if (streamedBlocks && event.delta.type === "thinking_delta") return [];
+      const delta = streamedBlocks ? releasedDelta(streamedBlocks, event.delta) : event.delta;
+      if (!delta) return [];
       return toAcpNotifications(
-        [event.delta],
+        [delta],
         "assistant",
         sessionId,
         toolUseCache,
