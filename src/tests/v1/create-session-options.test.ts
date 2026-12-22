@@ -9,12 +9,18 @@ import type {
   SessionConfigOption,
   SystemPrompt,
 } from "@agentclientprotocol/sdk/unstable";
-import { forkSession, getSessionMessages, type Options } from "@anthropic-ai/claude-agent-sdk";
+import {
+  forkSession,
+  getSessionMessages,
+  type ModelInfo,
+  type Options,
+} from "@anthropic-ai/claude-agent-sdk";
 import type { ClaudeAcpAgent as ClaudeAcpAgentType } from "../../v1/acp-agent.js";
 import type { AcpClient } from "../../acp-client.js";
 import type { AcpSessionNotification } from "../../acp-subagents.js";
 import { ALLOW_BYPASS } from "../../permissions/modes.js";
 import { NativeSubagentRuntime } from "../../native-subagents.js";
+import { buildModelConfigOption, modelRows } from "../../session-model.js";
 import { setModelRefusal, sideloadRefusal, startupFailure } from "../helpers.js";
 import { spawn } from "node:child_process";
 import * as fs from "node:fs";
@@ -62,6 +68,8 @@ let initPid: number | undefined;
 /** The query's `enableRemoteControl`; left off the query when unset. */
 let enableRemoteControlImpl:
   ((enabled: boolean, name?: string) => Promise<{ session_url?: string }>) | undefined;
+/** Claude Code's `applied.effort` in its `get_settings` answer; none when unset. */
+let appliedEffort: string | undefined;
 vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
   const actual = await vi.importActual<typeof import("@anthropic-ai/claude-agent-sdk")>(
     "@anthropic-ai/claude-agent-sdk",
@@ -108,7 +116,10 @@ vi.mock("@anthropic-ai/claude-agent-sdk", async () => {
           contextUsageCalls.push(opts);
           return contextUsageResult ? contextUsageResult() : Promise.resolve(DEFAULT_CONTEXT_USAGE);
         },
-        getSettings: async () => ({ applied: {}, errors: settingsErrors }),
+        getSettings: async () => ({
+          applied: appliedEffort ? { effort: appliedEffort } : {},
+          errors: settingsErrors,
+        }),
         mcpServerStatus: () => mcpServerStatusResult(),
         mcpAuthenticate: (serverName: string) => mcpAuthenticateImpl(serverName),
         ...(enableRemoteControlImpl ? { enableRemoteControl: enableRemoteControlImpl } : {}),
@@ -2135,6 +2146,165 @@ describe("createSession options merging", () => {
         expect(entryMetas(created)).toEqual({
           "claude-sonnet-4-6": undefined,
           "claude-haiku-4-5": undefined,
+        });
+      });
+
+      it("names each model's efforts in the client-neutral form to a client that opts in", async () => {
+        const initialized = await agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
+        });
+        expect(initialized._meta?.reasoningEfforts).toEqual({ version: 1 });
+        const neutral = (values: string[], recommended: string) => ({
+          reasoningEfforts: { version: 1, values, recommended },
+        });
+        const neutralExpected = {
+          "claude-sonnet-4-6": neutral(["low", "medium", "high"], "medium"),
+          "claude-haiku-4-5": neutral(["low", "medium"], "medium"),
+        };
+
+        const created = await agent.newSession({ cwd, mcpServers: [] });
+        expect(entryMetas(created)).toEqual(neutralExpected);
+        const set = await agent.setSessionConfigOption({
+          sessionId: created.sessionId,
+          configId: "model",
+          value: "claude-haiku-4-5",
+        });
+        expect(entryMetas(set)).toEqual(neutralExpected);
+      });
+
+      // v0.119.1 (#1897) describes the `default` row by the versioned name of the model it
+      // runs. In the client-neutral form that row names the efforts of the same model.
+      it("names the efforts of the model that the default row runs and that its description names", () => {
+        // The rows of Claude Code 2.1.355 for an API key, as in #1897's test, with the
+        // effort levels of Opus 5.6.
+        const infos: ModelInfo[] = [
+          {
+            value: "default",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Default (recommended)",
+            description: "Use the default model (currently Opus 5.6) · $4/$20 per Mtok",
+          },
+          {
+            value: "opus",
+            resolvedModel: "claude-opus-5-6",
+            displayName: "Opus",
+            description: "Opus 5.6 · For complex work and everyday tasks · $4/$20 per Mtok",
+            supportsEffort: true,
+            supportedEffortLevels: ["low", "medium", "high", "xhigh", "max"],
+          },
+        ];
+        const opusEfforts = {
+          reasoningEfforts: {
+            version: 1,
+            values: ["low", "medium", "high", "xhigh", "max"],
+            recommended: "medium",
+          },
+        };
+
+        expect(
+          buildModelConfigOption(
+            { availableModels: modelRows(infos), currentModelId: "default" },
+            infos,
+            false,
+            false,
+            false,
+            true,
+          ),
+        ).toMatchObject({
+          options: [
+            {
+              value: "default",
+              name: "Default (recommended)",
+              description: "Opus 5.6",
+              _meta: opusEfforts,
+            },
+            { value: "opus", name: "Opus 5.6", _meta: opusEfforts },
+          ],
+        });
+      });
+
+      // v0.117.1 (#1816): after a model switch the effort option shows the level that Claude
+      // Code runs. Each model entry keeps its neutral efforts next to it.
+      it("names each model's neutral efforts next to the effort level that Claude Code runs after a switch", async () => {
+        appliedEffort = "low";
+        try {
+          await agent.initialize({
+            protocolVersion: 1,
+            clientCapabilities: { _meta: { reasoningEfforts: { version: 1 } } },
+          });
+          const created = await agent.newSession({ cwd, mcpServers: [] });
+          await agent.setSessionConfigOption({
+            sessionId: created.sessionId,
+            configId: "effort",
+            value: "medium",
+          });
+          const switched = await agent.setSessionConfigOption({
+            sessionId: created.sessionId,
+            configId: "model",
+            value: "claude-haiku-4-5",
+          });
+
+          expect(values(switched).effort).toBe("low");
+          expect(entryMetas(switched)["claude-haiku-4-5"]).toEqual({
+            reasoningEfforts: { version: 1, values: ["low", "medium"], recommended: "medium" },
+          });
+        } finally {
+          appliedEffort = undefined;
+        }
+      });
+
+      // v0.117.0 (#1750): modelList joins the AIR capability list of initialize, next
+      // to sessionWriterGuard; the client-neutral reasoningEfforts key stays a top-level sibling of jetbrains.
+      it("advertises reasoningEfforts next to the AIR modelList of a client that declares both", async () => {
+        const response = await agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: {
+            _meta: {
+              reasoningEfforts: { version: 1 },
+              jetbrains: {
+                air: { version: 1, capabilities: ["sessionRewind", "sessionWriterGuard"] },
+              },
+            },
+          },
+        });
+        expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
+        expect((response._meta?.jetbrains as any)?.air?.capabilities).toEqual(
+          expect.arrayContaining(["sessionWriterGuard", "modelList"]),
+        );
+      });
+
+      // Only an object whose `version` is an integer of at least 1 opts in, and the
+      // initialize response advertises nothing to any other declaration.
+      it.each([true, "1", [1], null, {}, { version: 0 }, { version: 1.5 }, { version: "1" }])(
+        "advertises no reasoningEfforts to a client whose opt-in is %j, and reasoningEfforts for version 2",
+        async (declaration) => {
+          const initialize = (value: unknown) =>
+            new ClaudeAcpAgent(createMockClient()).initialize({
+              protocolVersion: 1,
+              clientCapabilities: { _meta: { reasoningEfforts: value } } as any,
+            });
+
+          expect((await initialize(declaration))._meta?.reasoningEfforts).toBeUndefined();
+          expect((await initialize({ version: 2 }))._meta?.reasoningEfforts).toEqual({
+            version: 1,
+          });
+        },
+      );
+
+      // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
+      // subagents (the RFD form, as Alas does); the client-neutral reasoningEfforts stays a top-
+      // level sibling of it.
+      it("advertises reasoningEfforts next to the subagents sessionRead of a client that declares subagents", async () => {
+        const response = await agent.initialize({
+          protocolVersion: 1,
+          clientCapabilities: { subagents: {}, _meta: { reasoningEfforts: { version: 1 } } },
+        });
+        expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
+        expect(response._meta?.sessionRead).toEqual({
+          supported: true,
+          subagents: {},
+          filters: { subagents: {} },
         });
       });
     });
