@@ -23,6 +23,7 @@ This tool implements an ACP agent by using the official [Claude Agent SDK](https
 - Prompt suggestions: the prompt that Claude Code predicts the user sends next, as ACP's unstable `prompt_suggestions_update`, for a client that advertises `session.promptSuggestions`
 - Editing a user message in place: [`session/rewind`](docs/session-rewind.md), ACP's unstable session rewind, for an ACP v2 client that advertises `session.rewind`
 - Session-scoped long-running goals for AIR through the [goal extension](docs/air-extensions.md#goal) under `_meta.jetbrains.air.goal`
+- Background task lifecycle and per-task stop control through the opt-in [async tasks extension](docs/air-extensions.md#async-tasks), including the provider-neutral `clientCapabilities._meta["async-tasks"]: true` negotiation
 - Structured errors, recovery, and warnings through the opt-in [session failure extension](docs/air-extensions.md#session-failure)
 - Concrete model and effort defaults through the opt-in [recommended config value extension](docs/air-extensions.md#recommended-config-values)
 - Tool permission presentation, editable choices, and durable effects through the [permission extension](docs/air-extensions.md#permission-presentation)
