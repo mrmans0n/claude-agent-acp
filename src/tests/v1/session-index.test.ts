@@ -353,13 +353,17 @@ describe("sessionIndex negotiation", () => {
     });
   });
 
-  // v0.119.2 restacks the provider-neutral async tasks, whose initialize `_meta` the neutral
-  // session index wraps (#1906 rewrote the call site of their AIR marker): a client that
-  // declares both, as Alas does, gets the index next to async-tasks and the rest of `_meta`.
-  it("is advertised under top-level _meta.sessionIndex next to the provider-neutral async-tasks of a client that declares both", async () => {
+  // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+  // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+  // `initialize`, so the client-neutral sessionIndex stays advertised next to async-tasks for a
+  // client that declares all of them.
+  it("is advertised under top-level _meta.sessionIndex next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
     const response = await createAgent().agent.initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { ...neutral()._meta, "async-tasks": true } },
+      clientCapabilities: {
+        session: { tokenUsage: {} },
+        _meta: { ...neutral()._meta, "async-tasks": true },
+      },
     });
     expect(response._meta).toEqual({
       sessionRead: { supported: true },

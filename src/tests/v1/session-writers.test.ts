@@ -157,10 +157,10 @@ describe("the writer guard", () => {
     for (const start of starts) expect(start).not.toHaveBeenCalled();
   });
 
-  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-  // (#1906 rewrote the call site of their AIR marker): a client that declares them next to the
-  // client-neutral writer guard, as Alas does, gets both and keeps the refusal.
-  it("refuses a held session for a client that declares the client-neutral form and the provider-neutral async tasks", async () => {
+  // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`. A client that declares
+  // it next to the client-neutral writer guard and the provider-neutral async tasks gets both
+  // and keeps the refusal of a held session.
+  it("refuses a held session for a client that declares the client-neutral form and the provider-neutral async tasks and session.tokenUsage", async () => {
     await agent?.dispose();
     agent = new ClaudeAcpAgent(
       { sessionUpdate: async (_update: SessionNotification) => {} } as unknown as AcpClient,
@@ -168,7 +168,10 @@ describe("the writer guard", () => {
     );
     const initialized = await agent.initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { sessionWriterGuard: { version: 1 }, "async-tasks": true } },
+      clientCapabilities: {
+        session: { tokenUsage: {} },
+        _meta: { sessionWriterGuard: { version: 1 }, "async-tasks": true },
+      },
     });
     await register(process.pid);
     const starts = stubStart();
