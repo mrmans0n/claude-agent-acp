@@ -2187,13 +2187,17 @@ describe("createSession options merging", () => {
         }
       });
 
-      // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-      // (#1906 rewrote the call site of their AIR marker); the client-neutral
-      // reasoningEfforts stays a sibling of async-tasks for a client that declares both, as Alas does.
-      it("advertises reasoningEfforts next to the provider-neutral async-tasks of a client that declares both", async () => {
+      // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client
+      // takes `token_usage` updates instead of the prompt response's `usage`. It changes
+      // nothing in `initialize`, so the client-neutral reasoningEfforts stays advertised next
+      // to async-tasks for a client that declares all of them.
+      it("advertises reasoningEfforts next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
         const response = await new ClaudeAcpAgent(createMockClient()).initialize({
           protocolVersion: 1,
-          clientCapabilities: { _meta: { reasoningEfforts: { version: 1 }, "async-tasks": true } },
+          clientCapabilities: {
+            session: { tokenUsage: {} },
+            _meta: { reasoningEfforts: { version: 1 }, "async-tasks": true },
+          },
         });
 
         expect(response._meta?.reasoningEfforts).toEqual({ version: 1 });
@@ -3674,10 +3678,10 @@ describe("createSession options merging", () => {
         },
       );
 
-      // v0.118.1 (#1848) puts `rewind` on the replayed cursors of a client that declares
-      // `session.rewind` with `session.cursors`. The neutral end event still ends the
-      // replay, after every cursor update.
-      it("ends the neutral replay after the rewind cursors of a client of session/rewind", async () => {
+      // v0.120.1 (#1911) removes `session/rewind` from ACP v1, so the replayed cursors of a v1
+      // client that declares `session.rewind` with `session.cursors` no longer carry `rewind`.
+      // The neutral end event still ends the replay, after every cursor update.
+      it("ends the neutral replay after the cursors of a v1 client that declares session.rewind", async () => {
         sessionMessages = [userMessage("u1", "first"), userMessage("u2", "second")];
         const updates: SessionNotification[] = [];
         let atResponse: SessionNotification[] = [];
@@ -3698,7 +3702,8 @@ describe("createSession options merging", () => {
         const cursors = atResponse.filter(
           ({ update }) => update.sessionUpdate === ("cursor_update" as string),
         );
-        expect(cursors.some(({ update }) => (update as any).capabilities?.rewind)).toBe(true);
+        expect(cursors.length).toBeGreaterThan(0);
+        expect(cursors.some(({ update }) => (update as any).capabilities?.rewind)).toBe(false);
         expect(atResponse.at(-1)).toEqual({
           sessionId: "replay-probe",
           update: {

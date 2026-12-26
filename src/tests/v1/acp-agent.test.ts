@@ -26,6 +26,7 @@ import type { AcpSessionNotification } from "../../acp-subagents.js";
 import { NativeSubagentRuntime } from "../../native-subagents.js";
 import { PromptSuggestions } from "../../prompt-suggestions.js";
 import { nodeToWebWritable, nodeToWebReadable } from "../../utils.js";
+import { ClientCapabilities as ToolCallCapabilities } from "../../tool-calls/client-capabilities.js";
 import { createPostToolUseHook, markdownEscape, toDisplayPath } from "../../tools.js";
 import { toolUpdateFromDiffToolResponse } from "../../diff.js";
 import { ToolCallFieldTracker } from "../../tool-calls/field-tracker.js";
@@ -57,6 +58,7 @@ import {
   isUsageCommandText,
   parseUsageResponse,
 } from "../../usage-markdown.js";
+import { TokenUsageReports } from "../../token-usage.js";
 import { Pushable } from "../../utils.js";
 import { adapterCommand } from "../../adapter-command.js";
 import { getAvailableSlashCommands } from "../../slash-commands.js";
@@ -67,6 +69,8 @@ import {
   makeMockQuery,
   thinkingSignature,
   transcriptAssistant,
+  transcriptCall,
+  transcriptCallUsage,
   transcriptCompactBoundary,
   transcriptCompactSummary,
   transcriptUser,
@@ -3156,7 +3160,7 @@ describe("task notification replay", () => {
    * 1. A replayed transcript has a Monitor tool call that started a background task.
    * 2. The task notification completes it.
    * Expected:
-   * - The task spawn is a monitor with no transcript card and no Stop.
+   * - The task spawn is a monitor with no transcript card, and the client can stop it.
    * - The task then reaches the completed state.
    * - The Monitor tool call itself stays in the transcript.
    */
@@ -3187,7 +3191,7 @@ describe("task notification replay", () => {
       sessionUpdate: "async_task_spawned",
       taskType: "monitor",
       showInTranscript: false,
-      canStop: false,
+      canStop: true,
       toolCallId: "toolu_bash",
     });
     expect(taskUpdates.at(-1)).toMatchObject({
@@ -6509,16 +6513,18 @@ describe("permission request cancellation", () => {
     });
   });
 
-  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-  // (#1906 rewrote the call site of their AIR marker); the client-neutral
-  // permissionPresentation and questionCustomAnswer stay siblings of async-tasks for a client that declares both, as Alas does.
-  it("advertises permissionPresentation and questionCustomAnswer next to the provider-neutral async-tasks of a client that declares both", async () => {
+  // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+  // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+  // `initialize`, so the client-neutral permissionPresentation and questionCustomAnswer stay
+  // advertised next to async-tasks for a client that declares all of them.
+  it("advertises permissionPresentation and questionCustomAnswer next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
       clientCapabilities: {
+        session: { tokenUsage: {} },
         _meta: {
           permissionPresentation: { version: 1 },
           questionCustomAnswer: { version: 1 },
@@ -7203,6 +7209,26 @@ describe("canUseTool in bypassPermissions mode", () => {
 
     expect(events).toEqual(["permission"]);
     expect(result).toMatchObject({ behavior: "allow", toolUseID: "tool-1" });
+  });
+
+  it("denies a dangerous rm without asking the client", async () => {
+    const { agent, events } = setup();
+
+    const result = await agent.canUseTool("session-1")("Bash", { command: "rm -rf $P/build" }, {
+      signal: new AbortController().signal,
+      suggestions: [],
+      toolUseID: "tool-1",
+      decisionReason: "Dangerous rm operation on possibly-empty variable path: $P/build",
+      decisionReasonType: "safetyCheck",
+      suppressAlwaysAllowRule: true,
+    } as any);
+
+    expect(events).toEqual([]);
+    expect(result).toMatchObject({
+      behavior: "deny",
+      toolUseID: "tool-1",
+      message: expect.stringContaining("possibly-empty variable path: $P/build"),
+    });
   });
 
   // The asks that still reach canUseTool in bypass mode are the ones the CLI
@@ -11207,10 +11233,11 @@ describe("subagent permission attribution (issue #851)", () => {
    * Scenario:
    * 1. A client that is not AIR opts into async tasks with `_meta["async-tasks"]: true`.
    * 2. The model calls Monitor; the SDK reports its task as `local_bash`.
-   * 3. The task completes; the client then asks to stop it.
+   * 3. While the task runs, the client asks to stop it.
    * Expected:
-   * - The task is spawned as a monitor with no transcript card and no Stop, as for AIR.
-   * - The task reaches the completed state and the stop request returns `stopped: false`.
+   * - The task is spawned as a monitor with no transcript card, and the client can stop it, as
+   *   AIR can since v0.120.1 (#1921).
+   * - The stop request returns `stopped: true`.
    * - The Monitor tool call stays in the transcript.
    * - No task update carries a `_meta.jetbrains` key.
    */
@@ -11253,17 +11280,6 @@ describe("subagent permission attribution (issue #851)", () => {
           description: "Watch app.log",
           is_backgrounded: true,
         },
-        {
-          type: "system",
-          subtype: "task_notification",
-          task_id: "mon-1",
-          tool_use_id: "monitor-tool",
-          status: "completed",
-          output_file: "",
-          summary: "done",
-          uuid: randomUUID(),
-          session_id: "test-session",
-        },
         successResult(),
       ]),
     );
@@ -11279,19 +11295,14 @@ describe("subagent permission attribution (issue #851)", () => {
       toolCallId: "monitor-tool",
       taskType: "monitor",
       showInTranscript: false,
-      canStop: false,
-    });
-    expect(taskUpdates.at(-1)).toMatchObject({
-      sessionUpdate: "async_task_state_update",
-      asyncTaskId: "mon-1",
-      state: "completed",
+      canStop: true,
     });
     for (const update of taskUpdates) {
       expect(update._meta ?? {}).not.toHaveProperty("jetbrains");
     }
     await expect(
       agent.stopAsyncTask({ sessionId: "test-session", asyncTaskId: "mon-1" }),
-    ).resolves.toEqual({ stopped: false });
+    ).resolves.toEqual({ stopped: true });
     expect(
       updates.some(
         ({ update }) =>
@@ -11460,9 +11471,9 @@ describe("subagent permission attribution (issue #851)", () => {
    * 2. The first task has its tool call id at start, the second only in a later progress.
    * 3. The first task completes; the client asks to stop the second.
    * Expected:
-   * - Both tasks are spawned as monitors with no transcript card and no Stop.
+   * - Both tasks are spawned as monitors with no transcript card, and the client can stop them.
    * - The first task reaches the completed state.
-   * - The stop request returns `stopped: false`.
+   * - The stop request returns `stopped: true`.
    * - Both Monitor tool calls stay in the transcript.
    */
   it("publishes the async task of a Monitor tool call as a monitor and keeps the tool call", async () => {
@@ -11578,7 +11589,7 @@ describe("subagent permission attribution (issue #851)", () => {
       ["mon-b", "monitor-b"],
     ]);
     for (const spawn of spawns) {
-      expect(spawn).toMatchObject({ taskType: "monitor", showInTranscript: false, canStop: false });
+      expect(spawn).toMatchObject({ taskType: "monitor", showInTranscript: false, canStop: true });
     }
     expect(
       taskUpdates.some(
@@ -11590,7 +11601,7 @@ describe("subagent permission attribution (issue #851)", () => {
     ).toBe(true);
     await expect(
       agent.stopAsyncTask({ sessionId: "test-session", asyncTaskId: "mon-b" }),
-    ).resolves.toEqual({ stopped: false });
+    ).resolves.toEqual({ stopped: true });
     for (const toolCallId of ["monitor-a", "monitor-b"]) {
       expect(
         updates.some(
@@ -11780,8 +11791,8 @@ describe("subagent permission attribution (issue #851)", () => {
    * 2. The client stops a Bash task and the Monitor task.
    * Expected:
    * - Subagent tasks, including the monitor, go to the subagent session; the root task stays in the root.
-   * - The monitor is spawned with no transcript card and no Stop.
-   * - Only the Bash task is stopped; the Monitor stop returns `stopped: false`.
+   * - The monitor is spawned with no transcript card.
+   * - Each stop returns `stopped: true` and ends its task as `stopped`.
    */
   it("sends the background tasks of a subagent to its session and keeps a root task in the root", async () => {
     const updates: AcpSessionNotification[] = [];
@@ -11918,15 +11929,14 @@ describe("subagent permission attribution (issue #851)", () => {
     await expect(
       agent.stopAsyncTask({ sessionId: "test-session", asyncTaskId: "watch-child" }),
     ).resolves.toEqual({ stopped: true });
-    // A Monitor task is published with canStop false, so the stop request is refused.
     await expect(
       agent.stopAsyncTask({ sessionId: "test-session", asyncTaskId: "monitor-child" }),
-    ).resolves.toEqual({ stopped: false });
+    ).resolves.toEqual({ stopped: true });
     release();
     await prompt;
 
     expect(query.stopTask).toHaveBeenCalledWith("watch-child");
-    expect(query.stopTask).not.toHaveBeenCalledWith("monitor-child");
+    expect(query.stopTask).toHaveBeenCalledWith("monitor-child");
     const lifecycle = updates.flatMap(({ sessionId, update }) =>
       "asyncTaskId" in update
         ? [[sessionId, update.sessionUpdate, update.asyncTaskId, (update as any).state]]
@@ -11941,6 +11951,7 @@ describe("subagent permission attribution (issue #851)", () => {
       ["agent-1", "async_task_state_update", "shell-child", "completed"],
       ["test-session", "async_task_state_update", "shell-root", "completed"],
       ["agent-1", "async_task_state_update", "watch-child", "stopped"],
+      ["agent-1", "async_task_state_update", "monitor-child", "stopped"],
       ["agent-1", "async_task_state_update", "shell-late", "completed"],
       ["agent-1", "async_task_spawned", "shell-held", undefined],
       ["agent-1", "async_task_state_update", "shell-held", "completed"],
@@ -11952,7 +11963,7 @@ describe("subagent permission attribution (issue #851)", () => {
     expect(monitorSpawn).toMatchObject({
       taskType: "monitor",
       showInTranscript: false,
-      canStop: false,
+      canStop: true,
     });
     // The stop acknowledgement goes to the transcript that holds the task.
     const stopAcknowledgement = updates.find(
@@ -13676,11 +13687,13 @@ describe("stop reason propagation", () => {
       expect((neutralFromMeta(response._meta) as any)?.rateLimit).toEqual(latest);
     });
 
-    // v0.119.2 restacks the provider-neutral async tasks (#1906 rewrote the call site of their
-    // AIR marker): a client that declares them next to the client-neutral session failure, as
-    // Alas does, still gets the turn's rate limit on the record.
-    it("carries the turn's rate limit for a client that also declares the provider-neutral async tasks", async () => {
+    // v0.120.1 (#1923): a client that declares `session.tokenUsage` gets no `usage` on the prompt
+    // response. A client that also declares the client-neutral session failure and the
+    // provider-neutral async tasks, as Alas can, still gets the turn's rate limit on the record
+    // in the response's `_meta`.
+    it("carries the turn's rate limit for a client that also declares the provider-neutral async tasks and session.tokenUsage", async () => {
       const { agent } = await neutralAgent({
+        session: { tokenUsage: {} },
         _meta: { ...neutralCapabilities._meta, "async-tasks": true },
       });
       const rateLimit = { status: "rejected", resetsAt: 1700000000, rateLimitType: "five_hour" };
@@ -13698,6 +13711,8 @@ describe("stop reason propagation", () => {
       const response = await agent.prompt(promptParams);
 
       expect(response.stopReason).toBe("end_turn");
+      // #1923: the turn's tokens went out as `token_usage` updates.
+      expect(response.usage).toBeUndefined();
       expect(neutralFromMeta(response._meta)).toMatchObject({ kind: "rate_limited", rateLimit });
     });
 
@@ -15746,16 +15761,20 @@ describe("model refusal fallback handling", () => {
     expect(notice.content.text).toContain("This request tripped a safety classifier.");
   });
 
-  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-  // (#1906 rewrote the call site of their AIR marker); the client-neutral
-  // sessionFailure stays a sibling of async-tasks for a client that declares both, as Alas does.
-  it("advertises sessionFailure next to the provider-neutral async-tasks of a client that declares both", async () => {
+  // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+  // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+  // `initialize`, so the client-neutral sessionFailure stays advertised next to async-tasks for
+  // a client that declares all of them.
+  it("advertises sessionFailure next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { sessionFailure: { version: 1 }, "async-tasks": true } },
+      clientCapabilities: {
+        session: { tokenUsage: {} },
+        _meta: { sessionFailure: { version: 1 }, "async-tasks": true },
+      },
     });
 
     expect(response._meta?.sessionFailure).toEqual({ version: 1 });
@@ -16847,16 +16866,20 @@ describe("skill commands in available_commands_update", () => {
     },
   );
 
-  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-  // (#1906 rewrote the call site of their AIR marker); the client-neutral
-  // commandPresentation stays a sibling of async-tasks for a client that declares both, as Alas does.
-  it("advertises commandPresentation next to the provider-neutral async-tasks of a client that declares both", async () => {
+  // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+  // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+  // `initialize`, so the client-neutral commandPresentation stays advertised next to async-
+  // tasks for a client that declares all of them.
+  it("advertises commandPresentation next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { commandPresentation: { version: 1 }, "async-tasks": true } },
+      clientCapabilities: {
+        session: { tokenUsage: {} },
+        _meta: { commandPresentation: { version: 1 }, "async-tasks": true },
+      },
     });
 
     expect(response._meta?.commandPresentation).toEqual({ version: 1 });
@@ -17709,16 +17732,18 @@ describe("logout", () => {
   describe("client-neutral agent file-change report advert", () => {
     const optIn = { agentFileChangeReport: { version: 1 } };
 
-    // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-    // (#1906 rewrote the call site of their AIR marker); the client-neutral
-    // agentFileChangeReport stays a sibling of async-tasks for a client that declares both, as Alas does.
-    it("advertises agentFileChangeReport next to the provider-neutral async-tasks of a client that declares both", async () => {
+    // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+    // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+    // `initialize`, so the client-neutral agentFileChangeReport stays advertised next to async-
+    // tasks for a client that declares all of them.
+    it("advertises agentFileChangeReport next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
       }).initialize({
         protocolVersion: 1,
         clientCapabilities: {
+          session: { tokenUsage: {} },
           _meta: { agentFileChangeReport: { version: 1 }, "async-tasks": true },
         },
       });
@@ -18031,16 +18056,20 @@ describe("session/fork", () => {
     },
   );
 
-  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-  // (#1906 rewrote the call site of their AIR marker); the client-neutral
-  // promptSuggestions stays a sibling of async-tasks for a client that declares both, as Alas does.
-  it("advertises promptSuggestions next to the provider-neutral async-tasks of a client that declares both", async () => {
+  // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+  // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+  // `initialize`, so the client-neutral promptSuggestions stays advertised next to async-tasks
+  // for a client that declares all of them.
+  it("advertises promptSuggestions next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { promptSuggestions: { version: 1 }, "async-tasks": true } },
+      clientCapabilities: {
+        session: { tokenUsage: {} },
+        _meta: { promptSuggestions: { version: 1 }, "async-tasks": true },
+      },
     });
 
     expect(response._meta?.promptSuggestions).toEqual({ version: 1 });
@@ -18447,16 +18476,20 @@ describe("session/fork", () => {
     );
   });
 
-  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-  // (#1906 rewrote the call site of their AIR marker); the client-neutral
-  // forkPoint stays a sibling of async-tasks for a client that declares both, as Alas does.
-  it("advertises forkPoint next to the provider-neutral async-tasks of a client that declares both", async () => {
+  // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+  // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+  // `initialize`, so the client-neutral forkPoint stays advertised next to async-tasks for a
+  // client that declares all of them.
+  it("advertises forkPoint next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { forkPoint: { version: 1 }, "async-tasks": true } },
+      clientCapabilities: {
+        session: { tokenUsage: {} },
+        _meta: { forkPoint: { version: 1 }, "async-tasks": true },
+      },
     });
 
     expect(response._meta?.forkPoint).toEqual({ version: 1, boundary: "message" });
@@ -19549,6 +19582,48 @@ describe("usage_update computation", () => {
       input,
     });
   }
+
+  it.each([
+    ["its child session", { subagents: {} }, ["agent-42: 10", "child idle"]],
+    ["the root without child sessions", {}, ["test-session: 10"]],
+  ])(
+    "sends token_usage instead of the response's usage, a subagent's on %s",
+    async (_name, capabilities, subagentTraffic) => {
+      const subagentCalls = vi
+        .spyOn(TokenUsageReports.prototype, "subagentCalls")
+        .mockResolvedValueOnce([transcriptCallUsage(10)]);
+      const { agent, updates } = createMockAgentWithCapture();
+      await initializeClient(agent, { session: { tokenUsage: {} }, ...capabilities });
+      const launch = { type: "tool_use", id: "toolu_agent", name: "Agent", input: {} };
+      const task = { type: "system", task_id: "agent-42", session_id: "test-session" };
+      injectSession(agent, [
+        {
+          ...createAssistantMessage({ model: "claude-haiku-5-5" }),
+          message: { ...transcriptCall("msg_root", 20).message, content: [launch] },
+        },
+        { ...task, subtype: "task_started", tool_use_id: launch.id, subagent_type: "Explore" },
+        { ...task, subtype: "task_updated", patch: { status: "completed" } },
+        createResultMessageWithModel({ modelUsage: {} }),
+        { type: "system", subtype: "session_state_changed", state: "idle" },
+      ]);
+
+      const response = await agent.prompt({
+        sessionId: "test-session",
+        prompt: [{ type: "text", text: "test" }],
+      });
+
+      expect(response.usage).toBeUndefined();
+      expect(subagentCalls).toHaveBeenCalledExactlyOnceWith("agent-42", "completed");
+      const traffic = updates.flatMap(({ sessionId, update }) =>
+        update.sessionUpdate === "token_usage"
+          ? [`${sessionId}: ${update.usage.outputTokens}`]
+          : update.state?.state === "idle"
+            ? ["child idle"]
+            : [],
+      );
+      expect(traffic).toEqual(["test-session: 20", ...subagentTraffic]);
+    },
+  );
 
   it("used sums all token types as post-turn context occupancy proxy", async () => {
     const { agent, updates } = createMockAgentWithCapture();
@@ -26553,6 +26628,7 @@ describe("output after a cancel", () => {
 // the Bash result, as before.
 describe("terminal of a command in the background", () => {
   const TERMINAL_CLIENT: ClientCapabilities = { _meta: { terminal_output: true } };
+  const CHUNK_CLIENT: ClientCapabilities = { _meta: { terminal_output_delta: true } };
   let dir: string;
   let outputFile: string;
   let launchText: string;
@@ -26585,9 +26661,37 @@ describe("terminal of a command in the background", () => {
     content: [{ type: "tool_result", tool_use_id: "toolu_bg", content }],
   });
 
-  /** A turn that sends `make test` to the background with the Bash result
-   *  `resultText`; the command's task ends once `ended` resolves. */
-  function backgroundCommand(resultText: string, ended: Promise<void>) {
+  /** A Monitor call. Its result names no output file, only the notification of its end does. */
+  const monitorUse = {
+    type: "tool_use",
+    id: "toolu_bg",
+    name: "Monitor",
+    input: { command: "make test", description: "test failures", timeout_ms: 300000 },
+  };
+  const monitorText = "Monitor started (task bg1, expires in 5m unless the source ends first).";
+  const monitorEnd = () =>
+    "<task-notification>\n<task-id>bg1</task-id>\n<tool-use-id>toolu_bg</tool-use-id>\n" +
+    `<output-file>${outputFile}</output-file>\n<status>failed</status>\n` +
+    '<summary>Monitor "test failures" script failed (exit 3)</summary>\n</task-notification>';
+
+  /** A turn that sends `make test` to the background with the tool call `use`
+   *  and its result `resultText`; the command's task ends once `ended`
+   *  resolves, or before the result (`endsFirst`). */
+  function backgroundCommand(
+    use: typeof bashUse | typeof monitorUse,
+    resultText: string,
+    endsFirst: boolean,
+    ended: Promise<void>,
+  ) {
+    const end = [
+      taskEvent("task_updated", { patch: { status: "completed" } }),
+      taskEvent("task_notification", {
+        tool_use_id: "toolu_bg",
+        status: "completed",
+        output_file: outputFile,
+        summary: 'Background command "make test" completed',
+      }),
+    ];
     return (input: Pushable<any>) =>
       (async function* () {
         const iter = input[Symbol.asyncIterator]();
@@ -26607,7 +26711,7 @@ describe("terminal of a command in the background", () => {
             id: "msg_bg",
             role: "assistant",
             model: "claude-sonnet-4-20250514",
-            content: [bashUse],
+            content: [use],
             usage: {
               input_tokens: 0,
               output_tokens: 0,
@@ -26616,16 +26720,20 @@ describe("terminal of a command in the background", () => {
             },
           },
         };
+        if (endsFirst) yield* end;
         yield {
           type: "user",
           message: bashResult(resultText),
-          tool_use_result: {
-            stdout: "",
-            stderr: "",
-            interrupted: false,
-            isImage: false,
-            backgroundTaskId: "bg1",
-          },
+          tool_use_result:
+            use === monitorUse
+              ? { taskId: "bg1", timeoutMs: 300000, persistent: false }
+              : {
+                  stdout: "",
+                  stderr: "",
+                  interrupted: false,
+                  isImage: false,
+                  backgroundTaskId: "bg1",
+                },
           parent_tool_use_id: null,
           uuid: randomUUID(),
           session_id: "test-session",
@@ -26633,13 +26741,7 @@ describe("terminal of a command in the background", () => {
         yield successfulResultMessage();
         yield idle;
         await ended;
-        yield taskEvent("task_updated", { patch: { status: "completed" } });
-        yield taskEvent("task_notification", {
-          tool_use_id: "toolu_bg",
-          status: "completed",
-          output_file: outputFile,
-          summary: 'Background command "make test" completed',
-        });
+        if (!endsFirst) yield* end;
       })();
   }
 
@@ -26666,27 +26768,47 @@ describe("terminal of a command in the background", () => {
   }
 
   /** Runs the turn, and returns the terminal's trace before and after the prompt's answer.
-   *  Claude Code writes `closingLine` just after the end of the command's task. */
+   *  Claude Code reads `written` as the output so far, which the client is `shown` before the
+   *  command ends, and writes `closingLine` just after the end of the command's task. */
   async function run(
     capabilities: ClientCapabilities,
-    { resultText = launchText, closingLine = "" } = {},
+    {
+      use = bashUse as typeof bashUse | typeof monitorUse,
+      resultText = launchText,
+      written = "",
+      shown = [] as string[],
+      closingLine = "",
+      endsFirst = false,
+      queryDies = false,
+    } = {},
   ) {
     const { agent, updates } = await connect(capabilities);
     const ended = Promise.withResolvers<void>();
-    injectGeneratorSession(agent, backgroundCommand(resultText, ended.promise));
+    injectGeneratorSession(agent, backgroundCommand(use, resultText, endsFirst, ended.promise));
+    const getTaskOutput = vi.fn(async () => ({
+      output: written,
+      total_bytes: Buffer.byteLength(written),
+      truncated: false,
+    }));
+    Object.assign(agent.sessions["test-session"]!.query, { getTaskOutput });
     await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "test it" }] });
     const beforeAnswer = terminalTrace(updates.splice(0));
+    await vi.waitFor(() => expect(terminalTrace(updates)).toEqual(shown), { timeout: 2000 });
     const consumer = agent.sessions["test-session"]!.consumer;
-    ended.resolve();
+    if (queryDies) ended.reject(new Error("Claude Code process terminated by signal SIGTERM"));
+    else ended.resolve();
     if (closingLine) await appendFile(outputFile, closingLine);
     await consumer;
     return { beforeAnswer, afterAnswer: terminalTrace(updates) };
   }
 
-  /** Replays a Bash call with `input` from the history, and returns the terminal's trace. */
+  /** Replays the call `use` with its result from the history, then the user messages `later`,
+   *  and returns the terminal's trace. */
   async function replay(
     { agent, updates }: Awaited<ReturnType<typeof connect>>,
-    input: Record<string, unknown> = bashUse.input,
+    use: { name: string; input: Record<string, unknown> } = bashUse,
+    resultText = launchText,
+    later: string[] = [],
   ) {
     updates.length = 0;
     const entry = (type: string, uuid: string, message: unknown) => ({
@@ -26701,9 +26823,10 @@ describe("terminal of a command in the background", () => {
       entry("assistant", "a1", {
         id: "msg_bg",
         role: "assistant",
-        content: [{ ...bashUse, input }],
+        content: [{ ...bashUse, ...use }],
       }),
-      entry("user", "u1", bashResult(launchText)),
+      entry("user", "u1", bashResult(resultText)),
+      ...later.map((content, index) => entry("user", `u${index + 2}`, { role: "user", content })),
     ] as Awaited<ReturnType<typeof getSessionMessages>>);
     await (
       agent as unknown as { replaySessionHistory(sessionId: string): Promise<void> }
@@ -26722,7 +26845,7 @@ describe("terminal of a command in the background", () => {
     ],
     [
       "in place of the Bash result's text for a client that appends chunks",
-      { _meta: { terminal_output_delta: true } },
+      CHUNK_CLIENT,
       "",
       "one\ntwo\n[exited with code 3]\n",
     ],
@@ -26741,11 +26864,22 @@ describe("terminal of a command in the background", () => {
     },
   );
 
-  it("ends the terminal without the output when the output file is gone", async () => {
-    expect(await run(TERMINAL_CLIENT)).toEqual({
+  it.each([
+    ["the output file is gone", false],
+    ["the query ends before the command's task", true],
+  ])("ends the terminal without the output when %s", async (_, queryDies) => {
+    expect(await run(TERMINAL_CLIENT, { queryDies })).toEqual({
       beforeAnswer: [launchText],
       afterAnswer: [{ exit: null }],
     });
+  });
+
+  it("shows the output with a Monitor's result when its command ended before it", async () => {
+    await writeFile(outputFile, "one\n");
+
+    expect(
+      await run(TERMINAL_CLIENT, { use: monitorUse, resultText: monitorText, endsFirst: true }),
+    ).toEqual({ beforeAnswer: ["one\n", { exit: null }], afterAnswer: [] });
   });
 
   it("ends an AIR client's terminal at the Bash result, as before", async () => {
@@ -26775,16 +26909,85 @@ describe("terminal of a command in the background", () => {
     await writeFile(outputFile, "one\n");
     const client = await connect(TERMINAL_CLIENT);
 
-    expect(await replay(client, { command: "cat log" })).toEqual([launchText, { exit: 0 }]);
+    expect(await replay(client, { ...bashUse, input: { command: "cat log" } })).toEqual([
+      launchText,
+      { exit: 0 },
+    ]);
   });
 
-  it("keeps the terminal of a command that still runs open in a replay", async () => {
+  it("keeps the terminal of a command that still runs open in a replay, and shows its output again until the query ends", async () => {
     await writeFile(outputFile, "one\n");
-    const client = await connect(TERMINAL_CLIENT);
-    const session = (client.agent.sessions["test-session"] = mockSessionState());
-    session.background.terminalStarted("bg1", { toolCallId: "toolu_bg" });
+    const client = await connect(CHUNK_CLIENT);
+    const session = (client.agent.sessions["test-session"] = mockSessionState({
+      liveBackgroundTasks: new Map([["bg1", { isSubagent: false }]]),
+    }));
+    const getTaskOutput = vi.fn(async () => ({
+      output: "one\n",
+      total_bytes: 4,
+      truncated: false,
+    }));
+    const send = async (update: unknown) => void client.updates.push(update as SessionNotification);
+    session.background.terminalStarted(
+      "bg1",
+      { toolCallId: "toolu_bg" },
+      {
+        owner: { ...session, query: { getTaskOutput } },
+        capabilities: ToolCallCapabilities.from(CHUNK_CLIENT),
+        send,
+        logger: { log: () => {}, error: () => {} },
+      },
+    );
+    const showsOutput = (trace: unknown[]) =>
+      vi.waitFor(() => expect(terminalTrace(client.updates)).toEqual(trace), { timeout: 2000 });
+    await showsOutput(["one\n"]);
 
     expect(await replay(client)).toEqual([launchText]);
+    await showsOutput([launchText, "one\n"]);
+
+    await session.background.queryEnded(send);
+    getTaskOutput.mockClear();
+    await new Promise((resolve) => setTimeout(resolve, 700));
+    expect(getTaskOutput).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ["once it ended", TERMINAL_CLIENT, [], "\none\ntwo\n[exited with code 3]\n"],
+    [
+      "as it runs for a client that appends chunks, then as a whole",
+      CHUNK_CLIENT,
+      ["one\n"],
+      "one\ntwo\n[exited with code 3]\n",
+    ],
+  ])("shows the output of a Monitor's command %s", async (_, capabilities, shown, output) => {
+    await writeFile(outputFile, "one\ntwo\n");
+
+    expect(
+      await run(capabilities, {
+        use: monitorUse,
+        resultText: monitorText,
+        written: "one\n",
+        shown,
+        closingLine: "[exited with code 3]\n",
+      }),
+    ).toEqual({
+      beforeAnswer: ["Monitor started: test failures"],
+      afterAnswer: [...shown, output, { exit: null }],
+    });
+  });
+
+  it("replays the output of a Monitor's command from the file that its end names", async () => {
+    const client = await connect(TERMINAL_CLIENT);
+    await writeFile(outputFile, "one\n");
+    expect(await replay(client, monitorUse, monitorText, [monitorEnd()])).toEqual([
+      "one\n",
+      { exit: null },
+    ]);
+
+    await rm(outputFile);
+    expect(await replay(client, monitorUse, monitorText, [monitorEnd()])).toEqual([
+      "Monitor started: test failures",
+      { exit: null },
+    ]);
   });
 
   // v0.115.0 (#1754) advertises the subagents form of sessionRead to a client that declares
@@ -26824,7 +27027,7 @@ describe("terminal of a command in the background", () => {
 
     const { agent, updates } = await connect(capabilities);
     const ended = Promise.withResolvers<void>();
-    injectGeneratorSession(agent, backgroundCommand(launchText, ended.promise));
+    injectGeneratorSession(agent, backgroundCommand(bashUse, launchText, false, ended.promise));
     await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "test it" }] });
     const consumer = agent.sessions["test-session"]!.consumer;
     ended.resolve();
@@ -29625,6 +29828,74 @@ describe("deferred settlement for live background subagents (issues #864/#866)",
       ]);
     });
 
+    // A fork of a session with live background tasks gets a "This conversation
+    // is a copy" notification per task, which Claude Code answers with no model call.
+    it.each([
+      ["one placeholder", 1],
+      ["two placeholders that share the idle", 2],
+    ])("ends at the idle when only %s came", async (_name, placeholders) => {
+      const { agent, asyncTaskUpdates } = await airAgent();
+      let finish = () => {};
+      const finished = new Promise<void>((resolve) => (finish = resolve));
+      injectGeneratorSession(agent, () => {
+        async function* messageGenerator() {
+          yield running();
+          for (let i = 0; i < placeholders; i++) {
+            yield resultMessage({ origin: { kind: "task-notification" }, num_turns: 0 });
+          }
+          yield idle();
+          // The stream stays open: its end would end the task too.
+          await finished;
+        }
+        return messageGenerator();
+      });
+
+      (agent as any).ensureConsumer(agent.sessions["test-session"], "test-session");
+      try {
+        await waitFor(() => asyncTaskUpdates().length === 2);
+        expect(asyncTaskUpdates().map((update) => update.state ?? update.sessionUpdate)).toEqual([
+          "async_task_spawned",
+          "completed",
+        ]);
+      } finally {
+        finish();
+        await agent.sessions["test-session"]?.consumer;
+      }
+    });
+
+    it("keeps the turn open at the idle of the turn before, also after a placeholder", async () => {
+      const { agent, asyncTaskUpdates } = await airAgent();
+      let wake = () => {};
+      const woken = new Promise<void>((resolve) => (wake = resolve));
+      let statesAtIdle: unknown[] = [];
+      injectGeneratorSession(agent, (input) => {
+        async function* messageGenerator() {
+          const iter = input[Symbol.asyncIterator]();
+          yield userEcho((await iter.next()).value);
+          yield running();
+          yield resultMessage();
+          await woken;
+          yield assistantText("the first build passed");
+          yield resultMessage({ origin: { kind: "task-notification" }, num_turns: 0 });
+          yield idle(); // The prompt's late trailer.
+          statesAtIdle = asyncTaskUpdates().map((update) => update.state ?? update.sessionUpdate);
+          yield resultMessage({ origin: { kind: "task-notification" } });
+          yield idle();
+        }
+        return messageGenerator();
+      });
+
+      await agent.prompt({ sessionId: "test-session", prompt: [{ type: "text", text: "go" }] });
+      wake();
+      await agent.sessions["test-session"]?.consumer;
+
+      expect(statesAtIdle).toEqual(["async_task_spawned"]);
+      expect(asyncTaskUpdates().map((update) => update.state ?? update.sessionUpdate)).toEqual([
+        "async_task_spawned",
+        "completed",
+      ]);
+    });
+
     it("starts at the first output when the state never left running", async () => {
       const { agent, asyncTaskUpdates } = await airAgent();
       let wake = () => {};
@@ -30365,16 +30636,20 @@ describe("turn steering (_session/steering)", () => {
     await expect(agent.contextUsage({ sessionId: "missing", detail: "full" })).rejects.toThrow();
   });
 
-  // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-  // (#1906 rewrote the call site of their AIR marker); the client-neutral
-  // contextUsage stays a sibling of async-tasks for a client that declares both, as Alas does.
-  it("advertises contextUsage next to the provider-neutral async-tasks of a client that declares both", async () => {
+  // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+  // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+  // `initialize`, so the client-neutral contextUsage stays advertised next to async-tasks for a
+  // client that declares all of them.
+  it("advertises contextUsage next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
     const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
       log: () => {},
       error: () => {},
     }).initialize({
       protocolVersion: 1,
-      clientCapabilities: { _meta: { contextUsage: true, "async-tasks": true } },
+      clientCapabilities: {
+        session: { tokenUsage: {} },
+        _meta: { contextUsage: true, "async-tasks": true },
+      },
     });
 
     expect(response._meta?.contextUsage).toEqual({ supported: true });
@@ -34348,16 +34623,18 @@ describe("agent selection config option", () => {
   });
 
   describe("switching the model", () => {
-    // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-    // (#1906 rewrote the call site of their AIR marker); the client-neutral
-    // recommendedConfigValue stays a sibling of async-tasks for a client that declares both, as Alas does.
-    it("advertises recommendedConfigValue next to the provider-neutral async-tasks of a client that declares both", async () => {
+    // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+    // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+    // `initialize`, so the client-neutral recommendedConfigValue stays advertised next to
+    // async-tasks for a client that declares all of them.
+    it("advertises recommendedConfigValue next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
       const response = await new ClaudeAcpAgent({} as unknown as AcpClient, {
         log: () => {},
         error: () => {},
       }).initialize({
         protocolVersion: 1,
         clientCapabilities: {
+          session: { tokenUsage: {} },
           _meta: { recommendedConfigValue: { version: 1 }, "async-tasks": true },
         },
       });

@@ -1007,13 +1007,17 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       });
     });
 
-    // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-    // (#1906 rewrote the call site of their AIR marker); the client-neutral
-    // diffPatch stays a sibling of async-tasks for a client that declares both, as Alas does.
-    it("advertises diffPatch next to the provider-neutral async-tasks of a client that declares both", async () => {
+    // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+    // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+    // `initialize`, so the client-neutral diffPatch stays advertised next to async-tasks for a
+    // client that declares all of them.
+    it("advertises diffPatch next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
       const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
         protocolVersion: 1,
-        clientCapabilities: { _meta: { diffPatch: { version: 1 }, "async-tasks": true } },
+        clientCapabilities: {
+          session: { tokenUsage: {} },
+          _meta: { diffPatch: { version: 1 }, "async-tasks": true },
+        },
       });
 
       expect(response._meta?.diffPatch).toEqual({ version: 1, format: "git_patch" });
@@ -1332,13 +1336,17 @@ describe.skipIf(baselineDir)("ACP scenarios", () => {
       },
     );
 
-    // v0.119.2 restacks the provider-neutral async tasks, which wrap the v1 initialize `_meta`
-    // (#1906 rewrote the call site of their AIR marker); the client-neutral
-    // planFile stays a sibling of async-tasks for a client that declares both, as Alas does.
-    it("advertises planFile next to the provider-neutral async-tasks of a client that declares both", async () => {
+    // v0.120.1 (#1923) adds the v1 client capability `session.tokenUsage`: such a client takes
+    // `token_usage` updates instead of the prompt response's `usage`. It changes nothing in
+    // `initialize`, so the client-neutral planFile stays advertised next to async-tasks for a
+    // client that declares all of them.
+    it("advertises planFile next to the provider-neutral async-tasks of a client that also declares session.tokenUsage", async () => {
       const response = await new Agent({} as never, { log: () => {}, error: () => {} }).initialize({
         protocolVersion: 1,
-        clientCapabilities: { _meta: { planFile: { version: 1 }, "async-tasks": true } },
+        clientCapabilities: {
+          session: { tokenUsage: {} },
+          _meta: { planFile: { version: 1 }, "async-tasks": true },
+        },
       });
 
       expect(response._meta?.planFile).toEqual({ version: 1 });
